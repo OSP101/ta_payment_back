@@ -76,6 +76,7 @@ type Attachment struct {
 	Key      string    `json:"-"`
 }
 type Message struct {
+	Advice      *Advice      `json:"advice,omitempty"`
 	ID          uuid.UUID    `json:"id"`
 	TicketID    uuid.UUID    `json:"ticket_id"`
 	SenderID    uuid.UUID    `json:"sender_id"`
@@ -206,11 +207,13 @@ func (s *Service) Messages(ctx context.Context, user, ticket uuid.UUID, before i
 }
 
 type SendInput struct {
-	ClientID    uuid.UUID   `json:"client_id"`
-	Body        string      `json:"body"`
-	Internal    bool        `json:"internal"`
-	Attachments []uuid.UUID `json:"attachments"`
-	ReplyToID   *uuid.UUID  `json:"reply_to_id,omitempty"`
+	ArticleID      *uuid.UUID  `json:"article_id,omitempty"`
+	ArticleVersion int         `json:"article_version,omitempty"`
+	ClientID       uuid.UUID   `json:"client_id"`
+	Body           string      `json:"body"`
+	Internal       bool        `json:"internal"`
+	Attachments    []uuid.UUID `json:"attachments"`
+	ReplyToID      *uuid.UUID  `json:"reply_to_id,omitempty"`
 }
 
 func (s *Service) Send(ctx context.Context, user, ticket uuid.UUID, in SendInput) (Message, error) {
@@ -234,11 +237,13 @@ func (s *Service) Send(ctx context.Context, user, ticket uuid.UUID, in SendInput
 	ids := append([]uuid.UUID{}, in.Attachments...)
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
 	raw, _ := json.Marshal(struct {
-		Body        string
-		Internal    bool
-		Reply       *uuid.UUID
-		Attachments []uuid.UUID
-	}{in.Body, in.Internal, in.ReplyToID, ids})
+		Body           string
+		Internal       bool
+		Reply          *uuid.UUID
+		Attachments    []uuid.UUID
+		ArticleID      *uuid.UUID `json:",omitempty"`
+		ArticleVersion int        `json:",omitempty"`
+	}{in.Body, in.Internal, in.ReplyToID, ids, in.ArticleID, in.ArticleVersion})
 	hash := sha256.Sum256(raw)
 	var seq int64
 	if err = tx.QueryRow(ctx, `SELECT next_seq FROM support_tickets WHERE id=$1 FOR UPDATE`, ticket).Scan(&seq); err != nil {
@@ -249,7 +254,7 @@ func (s *Service) Send(ctx context.Context, user, ticket uuid.UUID, in SendInput
 	var oldHash []byte
 	err = tx.QueryRow(ctx, `SELECT id,body,internal,request_hash FROM support_messages WHERE ticket_id=$1 AND sender_id=$2 AND client_id=$3`, ticket, user, in.ClientID).Scan(&out.ID, &oldBody, &oldInternal, &oldHash)
 	if err == nil {
-		if len(oldHash) > 0 && !slices.Equal(oldHash, hash[:]) || len(oldHash) == 0 && (oldBody != in.Body || oldInternal != in.Internal || in.ReplyToID != nil) {
+		if len(oldHash) > 0 && !slices.Equal(oldHash, hash[:]) || len(oldHash) == 0 && (oldBody != in.Body || oldInternal != in.Internal || in.ReplyToID != nil || in.ArticleID != nil) {
 			return out, ErrConflict
 		}
 		var oldIDs []uuid.UUID
@@ -284,13 +289,21 @@ func (s *Service) Send(ctx context.Context, user, ticket uuid.UUID, in SendInput
 				return out, ErrForbidden
 			}
 		}
+		if in.ArticleID != nil {
+			out.Advice, err = adviceForSend(ctx, tx, *in.ArticleID, in.ArticleVersion, in.Internal, meta.Desk)
+			if err != nil {
+				return out, err
+			}
+		} else if in.ArticleVersion != 0 {
+			return out, ErrInvalid
+		}
 		out.ID = uuid.New()
 		seq++
 		var change int64
 		if err = tx.QueryRow(ctx, `UPDATE support_tickets SET change_seq=change_seq+1,desk_revision=desk_revision+1,public_revision=public_revision+CASE WHEN $2 THEN 0 ELSE 1 END WHERE id=$1 RETURNING change_seq`, ticket, in.Internal).Scan(&change); err != nil {
 			return out, err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO support_messages(id,ticket_id,sender_id,client_id,seq,body,internal,reply_to_id,request_hash,change_seq) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, out.ID, ticket, user, in.ClientID, seq, in.Body, in.Internal, in.ReplyToID, hash[:], change)
+		_, err = tx.Exec(ctx, `INSERT INTO support_messages(id,ticket_id,sender_id,client_id,seq,body,internal,reply_to_id,request_hash,change_seq,advice_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, out.ID, ticket, user, in.ClientID, seq, in.Body, in.Internal, in.ReplyToID, hash[:], change, out.Advice)
 		if err != nil {
 			return out, err
 		}

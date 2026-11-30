@@ -172,6 +172,11 @@ func MountAPI(api fiber.Router, svc *service.Container, tokens *auth.TokenServic
 
 	// Help center owns its optimistic concurrency and message idempotency.
 	supportH := &SupportHandler{Svc: svc}
+	authed.Get("/support/knowledge", supportH.Articles)
+	authed.Get("/support/knowledge/:id", supportH.Article)
+	authed.Post("/support/knowledge", supportH.SaveArticle)
+	authed.Put("/support/knowledge/:id", supportH.SaveArticle)
+	authed.Post("/support/knowledge/:id/state", supportH.ArticleState)
 	authed.Get("/support/meta", supportH.Meta)
 	authed.Post("/support/attention", supportH.Attention)
 	authed.Get("/support/tickets", supportH.List)

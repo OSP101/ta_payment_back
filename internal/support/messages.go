@@ -12,13 +12,13 @@ import (
 	"ta-payment-back/internal/audit"
 )
 
-const messageColumns = `m.id,m.ticket_id,m.sender_id,trim(u.first_name||' '||u.last_name),m.client_id,m.seq,m.body,m.internal,m.created_at,m.reply_to_id,m.edited_at,m.deleted_at,m.revision,m.change_seq`
+const messageColumns = `m.id,m.ticket_id,m.sender_id,trim(u.first_name||' '||u.last_name),m.client_id,m.seq,m.body,m.internal,m.created_at,m.reply_to_id,m.edited_at,m.deleted_at,m.revision,m.change_seq,m.advice_snapshot`
 
 func scanMessage(row pgx.Row) (Message, error) {
 	var m Message
 	m.Attachments = []Attachment{}
 	m.Reactions = []Reaction{}
-	err := row.Scan(&m.ID, &m.TicketID, &m.SenderID, &m.Sender, &m.ClientID, &m.Seq, &m.Body, &m.Internal, &m.CreatedAt, &m.ReplyToID, &m.EditedAt, &m.DeletedAt, &m.Revision, &m.ChangeSeq)
+	err := row.Scan(&m.ID, &m.TicketID, &m.SenderID, &m.Sender, &m.ClientID, &m.Seq, &m.Body, &m.Internal, &m.CreatedAt, &m.ReplyToID, &m.EditedAt, &m.DeletedAt, &m.Revision, &m.ChangeSeq, &m.Advice)
 	return m, err
 }
 
@@ -66,7 +66,7 @@ func (s *Service) LoadMessages(ctx context.Context, user, ticket uuid.UUID, q Me
 	rows, err := s.Pool.Query(ctx, `SELECT `+messageColumns+` FROM support_messages m JOIN users u ON u.id=m.sender_id
  WHERE m.ticket_id=$1 AND (NOT m.internal OR $2) AND ($3::bigint=0 OR m.seq<$3)
  AND (NOT $4 OR (m.change_seq>$5 AND m.change_seq<=$6))
- AND ($7='' OR (m.deleted_at IS NULL AND strpos(lower(m.body),lower($7))>0))
+ AND ($7='' OR (m.deleted_at IS NULL AND strpos(lower(m.body||' '||COALESCE(m.advice_snapshot::text,'')),lower($7))>0))
  AND ($8::bigint=0 OR m.seq BETWEEN $8-15 AND $8+15) ORDER BY `+order+` LIMIT $9`, ticket, meta.Desk, q.Before, syncing, since, out.SyncCursor, q.Search, center, limit+1)
 	if err != nil {
 		return out, err
@@ -251,7 +251,7 @@ func (s *Service) Mutate(ctx context.Context, user, ticket, id uuid.UUID, action
 			}
 			_, err = tx.Exec(ctx, `UPDATE support_messages SET body=$2,edited_at=now(),revision=revision+1 WHERE id=$1`, id, body)
 		} else {
-			_, err = tx.Exec(ctx, `UPDATE support_messages SET body='ข้อความนี้ถูกถอนแล้ว',deleted_at=now(),revision=revision+1 WHERE id=$1`, id)
+			_, err = tx.Exec(ctx, `UPDATE support_messages SET body='ข้อความนี้ถูกถอนแล้ว',advice_snapshot=NULL,deleted_at=now(),revision=revision+1 WHERE id=$1`, id)
 			if err == nil {
 				_, err = tx.Exec(ctx, `UPDATE support_attachments SET deleted_at=now() WHERE message_id=$1 AND deleted_at IS NULL`, id)
 			}
