@@ -16,7 +16,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/seed ./cmd/seed && \
     CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/migrate ./cmd/migrate && \
     CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/ta-accounts ./cmd/ta-accounts && \
-    CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/alert-mailer ./cmd/alert-mailer
+    CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/alert-mailer ./cmd/alert-mailer && \
+    CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/pdf-check ./cmd/pdf-check
 
 FROM ${RUNTIME_IMAGE}
 RUN apk add --no-cache ca-certificates tzdata
@@ -29,9 +30,18 @@ COPY --from=build /out/ta-accounts /app/ta-accounts
 COPY --from=build /out/alert-mailer /app/alert-mailer
 COPY --chown=nobody:nobody migrations /app/migrations
 COPY assets /app/assets
+# Git does not track read permissions. A VM checkout created with umask 077
+# supplies root-only fonts/templates to COPY, which nobody cannot read.
+# Normalize only public image assets; keep host files and runtime data intact.
+RUN find /app/assets -type d -exec chmod 0755 {} + && \
+    find /app/assets -type f -exec chmod 0644 {} +
 # UPLOAD_DIR in compose points here; the named volume inherits this ownership
 # on first creation. Nothing under /app is writable at runtime on purpose.
 RUN mkdir -p /data/uploads && chown -R nobody:nobody /data
 USER nobody
+# Exercise the actual PDF renderer as the runtime user, not root. The checker
+# binary is mounted for this build step only and is absent from the image.
+RUN --mount=type=bind,from=build,source=/out/pdf-check,target=/tmp/pdf-check \
+    /tmp/pdf-check
 EXPOSE 8080
 CMD ["/app/api"]
