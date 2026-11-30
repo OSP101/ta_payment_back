@@ -45,6 +45,10 @@ func TestSupportBrowser(t *testing.T) {
 		t.Fatal(e)
 	}
 	cfg := config.Config{JWTSecret: "support-browser-synthetic-secret-only", CORSOrigins: "http://localhost:3457", AppBaseURL: "http://localhost:3457", JWTLifetime: time.Hour}
+	if os.Getenv("SUPPORT_BROWSER_ENGINE") == "webkit" {
+		cfg.CORSOrigins = "https://localhost:3457"
+		cfg.AppBaseURL = "https://localhost:3457"
+	}
 	aud := audit.New(pool)
 	svc := service.NewContainer(pool, store, mail.New(config.Config{}), aud, cfg, nil, nil)
 	svc.AV = supportSyntheticScanner{}
