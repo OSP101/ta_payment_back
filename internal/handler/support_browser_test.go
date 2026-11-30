@@ -3,11 +3,13 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,13 +50,24 @@ func TestSupportBrowser(t *testing.T) {
 	svc.AV = supportSyntheticScanner{}
 	tokens := auth.NewTokenService(cfg.JWTSecret, "support-test")
 	actors := map[string]map[string]string{}
-	for _, role := range []string{"ta", "admin", "staff", "lecturer"} {
+	roles := []string{"ta", "admin", "staff", "lecturer"}
+	if os.Getenv("SUPPORT_LOAD") == "1" {
+		for i := 0; i < 100; i++ {
+			roles = append(roles, fmt.Sprintf("load-%03d", i))
+		}
+	}
+	for _, role := range roles {
 		id := uuid.New()
 		_, e = pool.Exec(ctx, `INSERT INTO users(id,email,first_name,last_name,profile_completed) VALUES($1,$2,$3,'ทดสอบ',true)`, id, id.String()+"@example.test", role)
 		if e != nil {
 			t.Fatal(e)
 		}
-		_, e = pool.Exec(ctx, `INSERT INTO user_roles(user_id,role) VALUES($1,$2::role_code)`, id, role)
+		_, e = pool.Exec(ctx, `INSERT INTO user_roles(user_id,role) VALUES($1,$2::role_code)`, id, func() string {
+			if strings.HasPrefix(role, "load-") {
+				return "ta"
+			}
+			return role
+		}())
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -67,22 +80,48 @@ func TestSupportBrowser(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		token, e := tokens.Issue(id, []string{role}, sid, time.Hour)
+		token, e := tokens.Issue(id, []string{func() string {
+			if strings.HasPrefix(role, "load-") {
+				return "ta"
+			}
+			return role
+		}()}, sid, time.Hour)
 		if e != nil {
 			t.Fatal(e)
 		}
 		actors[role] = map[string]string{"id": id.String(), "token": token}
 	}
-	app := fiber.New(fiber.Config{ErrorHandler: ErrorHandler, BodyLimit: 32 << 20, DisableStartupMessage: true})
+	appConfig := fiber.Config{ErrorHandler: ErrorHandler, BodyLimit: 32 << 20, DisableStartupMessage: true}
+	if os.Getenv("SUPPORT_LOAD") == "1" {
+		appConfig.ProxyHeader = "X-Forwarded-For"
+		appConfig.EnableTrustedProxyCheck = true
+		appConfig.TrustedProxies = []string{"127.0.0.1"}
+	}
+	app := fiber.New(appConfig)
 	Mount(app, svc, tokens, rbac.New(pool), aud)
-	listener, e := net.Listen("tcp", "127.0.0.1:0")
+	listenAddress := "127.0.0.1:0"
+	if os.Getenv("SUPPORT_PROXY") == "1" {
+		listenAddress = "0.0.0.0:0"
+	} // Disposable synthetic data only; Docker Desktop reaches this host listener.
+	listener, e := net.Listen("tcp", listenAddress)
 	if e != nil {
 		t.Fatal(e)
 	}
 	go func() { _ = app.Listener(listener) }()
 	defer app.Shutdown()
 	fixture := filepath.Join(t.TempDir(), "fixture.json")
-	raw, _ := json.Marshal(map[string]any{"backend": "http://" + listener.Addr().String(), "actors": actors})
+	var longTicket uuid.UUID
+	if os.Getenv("SUPPORT_OPERATIONS_ONLY") == "1" {
+		owner := uuid.MustParse(actors["ta"]["id"])
+		longTicket = uuid.New()
+		if _, e = pool.Exec(ctx, `INSERT INTO support_tickets(id,requester_id,client_id,title,next_seq,change_seq,public_revision) VALUES($1,$2,$3,'Long synthetic history',400,400,400)`, longTicket, owner, uuid.New()); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = pool.Exec(ctx, `INSERT INTO support_messages(id,ticket_id,sender_id,client_id,seq,body,change_seq) SELECT gen_random_uuid(),$1,$2,gen_random_uuid(),g,'Long message '||g,g FROM generate_series(1,400) g`, longTicket, owner); e != nil {
+			t.Fatal(e)
+		}
+	}
+	raw, _ := json.Marshal(map[string]any{"backend": fmt.Sprintf("http://127.0.0.1:%d", listener.Addr().(*net.TCPAddr).Port), "actors": actors, "long_ticket": longTicket})
 	if e = os.WriteFile(fixture, raw, 0600); e != nil {
 		t.Fatal(e)
 	}
@@ -90,7 +129,14 @@ func TestSupportBrowser(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	cmd := exec.Command("node", "scripts/support.browser.test.mjs")
+	script := "scripts/support.browser.test.mjs"
+	if os.Getenv("SUPPORT_LOAD") == "1" {
+		script = "scripts/support.load.test.mjs"
+	}
+	if os.Getenv("SUPPORT_PROXY") == "1" {
+		script = "scripts/support.proxy.test.mjs"
+	}
+	cmd := exec.Command("node", script)
 	cmd.Dir = frontend
 	cmd.Env = append(os.Environ(), "SUPPORT_FIXTURE="+fixture)
 	cmd.Stdout = os.Stdout

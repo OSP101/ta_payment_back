@@ -14,11 +14,15 @@ import (
 const deskRecipient = `EXISTS(SELECT 1 FROM user_roles WHERE user_id=u.id AND role='admin') OR
  (EXISTS(SELECT 1 FROM support_agents WHERE user_id=u.id) AND EXISTS(SELECT 1 FROM user_roles WHERE user_id=u.id AND role='staff'))`
 
-func queueAttention(ctx context.Context, tx pgx.Tx, ticket, sender uuid.UUID, seq int64, first bool) error {
+func queueAttention(ctx context.Context, tx pgx.Tx, ticket, sender uuid.UUID, seq int64, first bool, only ...uuid.UUID) error {
+	var recipient *uuid.UUID
+	if len(only) > 0 {
+		recipient = &only[0]
+	}
 	rows, err := tx.Query(ctx, `SELECT DISTINCT u.id FROM support_tickets t JOIN users u ON
  CASE WHEN $3 THEN (`+deskRecipient+`) ELSE
  (u.id=t.requester_id OR t.assignee_id=u.id OR (t.requester_id=$2 AND t.assignee_id IS NULL AND (`+deskRecipient+`))) END
- WHERE t.id=$1 AND u.id<>$2 AND u.is_active AND u.deleted_at IS NULL`, ticket, sender, first)
+ WHERE t.id=$1 AND u.id<>$2 AND u.is_active AND u.deleted_at IS NULL AND ($4::uuid IS NULL OR u.id=$4)`, ticket, sender, first, recipient)
 	if err != nil {
 		return err
 	}

@@ -187,7 +187,7 @@ func (s *Service) EraseUser(ctx context.Context, user uuid.UUID, store storage.S
 	if _, err = tx.Exec(ctx, `DELETE FROM support_reactions WHERE user_id=$1 OR message_id IN(SELECT id FROM support_messages WHERE deleted_at IS NOT NULL)`, user); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `UPDATE support_tickets SET title=CASE WHEN requester_id=$1 THEN 'เรื่องของบัญชีที่ลบข้อมูลแล้ว' ELSE title END,context_path=CASE WHEN requester_id=$1 THEN '' ELSE context_path END,public_revision=public_revision+1,desk_revision=desk_revision+1,updated_at=now() WHERE id=ANY($2)`, user, tickets); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE support_tickets SET operations_revision=operations_revision+1,cause='',resolution='',feedback='',rating=NULL,feedback_at=NULL,title=CASE WHEN requester_id=$1 THEN 'เรื่องของบัญชีที่ลบข้อมูลแล้ว' ELSE title END,context_path=CASE WHEN requester_id=$1 THEN '' ELSE context_path END,public_revision=public_revision+1,desk_revision=desk_revision+1,updated_at=now() WHERE id=ANY($2)`, user, tickets); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, `UPDATE support_delivery SET pending=false,lease_token=NULL,lease_until=NULL WHERE user_id=$1 OR ticket_id IN(SELECT id FROM support_tickets WHERE requester_id=$1)`, user); err != nil {

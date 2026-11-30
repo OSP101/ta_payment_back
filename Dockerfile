@@ -17,6 +17,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/migrate ./cmd/migrate && \
     CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/ta-accounts ./cmd/ta-accounts && \
     CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/alert-mailer ./cmd/alert-mailer && \
+    CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/support-check ./cmd/support-check && \
     CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/pdf-check ./cmd/pdf-check
 
 FROM ${RUNTIME_IMAGE}
@@ -28,6 +29,7 @@ COPY --from=build /out/seed /app/seed
 COPY --from=build /out/migrate /app/migrate
 COPY --from=build /out/ta-accounts /app/ta-accounts
 COPY --from=build /out/alert-mailer /app/alert-mailer
+COPY --from=build /out/support-check /app/support-check
 COPY --chown=nobody:nobody migrations /app/migrations
 COPY assets /app/assets
 # Git does not track read permissions. A VM checkout created with umask 077

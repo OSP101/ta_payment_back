@@ -1,0 +1,2 @@
+-- Preserve any draft edited or published by staff.
+DELETE FROM support_articles WHERE revision=1 AND published IS NULL AND created_by IS NULL AND id IN ('31eceb6d-50a0-5146-9977-700856d198b5','45ca5b4d-1401-5461-8a54-946a0c1e3d12','e9e76e24-f45e-5eac-b27b-dfffd150146d','358e4986-2e21-579a-9f19-a6cf054c1eee','bcf6058e-186c-52be-ad69-cd9c8358d783','761eb22a-38c5-5f4c-85bf-1bf2b204dc2e','c7f84fb9-0ab5-5d24-8fe3-fb44f395e4e8','ceaff95c-0fc7-53f8-8167-c1a1d6765cdb','3989c90c-4ded-56c8-8cd7-2fcf755366e1','160cb81d-eb4b-563d-b29e-7097bfb04c0a');

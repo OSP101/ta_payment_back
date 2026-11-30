@@ -56,6 +56,8 @@ func (s *Service) Meta(ctx context.Context, user uuid.UUID) (Meta, error) {
 }
 
 type Ticket struct {
+	Category    string     `json:"category"`
+	Priority    string     `json:"priority"`
 	ID          uuid.UUID  `json:"id"`
 	RequesterID uuid.UUID  `json:"requester_id"`
 	Requester   string     `json:"requester"`
@@ -129,33 +131,8 @@ func (s *Service) Access(ctx context.Context, user, ticket uuid.UUID) (Meta, err
 	return m, nil
 }
 func (s *Service) List(ctx context.Context, user uuid.UUID, desk bool) ([]Ticket, error) {
-	m, err := s.Meta(ctx, user)
-	if err != nil {
-		return nil, err
-	}
-	if desk && !m.Desk {
-		return nil, ErrForbidden
-	}
-	rows, err := s.Pool.Query(ctx, `SELECT t.id,t.requester_id,trim(u.first_name||' '||u.last_name),t.title,t.context_path,t.status,t.assignee_id,
- COALESCE(trim(a.first_name||' '||a.last_name),''),t.updated_at,
- COALESCE((SELECT left(body,160) FROM support_messages WHERE ticket_id=t.id AND (NOT internal OR $3) ORDER BY seq DESC LIMIT 1),''),
- (SELECT count(*) FROM support_messages WHERE ticket_id=t.id AND sender_id<>$1 AND (NOT internal OR $3)
- AND seq>COALESCE((SELECT seq FROM support_reads WHERE ticket_id=t.id AND user_id=$1),0))
- FROM support_tickets t JOIN users u ON u.id=t.requester_id LEFT JOIN users a ON a.id=t.assignee_id
- WHERE ($2 OR t.requester_id=$1) ORDER BY t.updated_at DESC,t.id LIMIT 100`, user, desk, m.Desk)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Ticket{}
-	for rows.Next() {
-		var t Ticket
-		if err = rows.Scan(&t.ID, &t.RequesterID, &t.Requester, &t.Title, &t.ContextPath, &t.Status, &t.AssigneeID, &t.Assignee, &t.UpdatedAt, &t.Preview, &t.Unread); err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
+	p, e := s.TicketPage(ctx, user, TicketQuery{Desk: desk})
+	return p.Tickets, e
 }
 func validPath(p string) bool {
 	return p == "" || (strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "//") && !strings.ContainsAny(p, "?#\\\r\n") && len(p) <= 300)
@@ -329,7 +306,7 @@ func (s *Service) Send(ctx context.Context, user, ticket uuid.UUID, in SendInput
 			return out, ErrQuota
 		}
 		_, err = tx.Exec(ctx, `UPDATE support_tickets SET next_seq=$2,updated_at=CASE WHEN $3 THEN updated_at ELSE now() END,
-		status=CASE WHEN NOT $3 AND requester_id=$4 AND status IN ('resolved','closed') THEN 'working' ELSE status END WHERE id=$1`, ticket, seq, in.Internal, user)
+		operations_revision=operations_revision+CASE WHEN NOT $3 AND requester_id=$4 AND status IN ('resolved','closed') THEN 1 ELSE 0 END,closed_at=CASE WHEN NOT $3 AND requester_id=$4 AND status IN ('resolved','closed') THEN NULL ELSE closed_at END,status=CASE WHEN NOT $3 AND requester_id=$4 AND status IN ('resolved','closed') THEN 'working' ELSE status END WHERE id=$1`, ticket, seq, in.Internal, user)
 		if err != nil {
 			return out, err
 		}
@@ -432,7 +409,10 @@ func (s *Service) Update(ctx context.Context, user, ticket uuid.UUID, status str
 	if claim {
 		owner = &user
 	}
-	if _, err = tx.Exec(ctx, `UPDATE support_tickets SET status=$2,assignee_id=$3,updated_at=now() WHERE id=$1`, ticket, status, owner); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE support_tickets SET status=$2,assignee_id=$3,updated_at=now(),operations_revision=operations_revision+1,closed_at=CASE WHEN $2 IN ('closed','resolved') THEN COALESCE(closed_at,now()) ELSE NULL END WHERE id=$1`, ticket, status, owner); err != nil {
+		return err
+	}
+	if err = caseActivity(ctx, tx, user, ticket, "status:"+status); err != nil {
 		return err
 	}
 	if err = audit.New(s.Pool).LogTx(ctx, tx, audit.Entry{ActorID: &user, Action: "support.ticket.updated", Entity: "support_ticket", EntityID: ticket.String(), Before: map[string]any{"status": previous}, After: map[string]any{"status": status, "assignee_id": owner}}); err != nil {
@@ -483,6 +463,11 @@ func (s *Service) SetAgent(ctx context.Context, user, target uuid.UUID, enabled 
 		return err
 	}
 	defer tx.Rollback(ctx)
+	// Serialize eligibility checks with assignment without blocking FK key-share locks.
+	var lockedTarget uuid.UUID
+	if err = tx.QueryRow(ctx, `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`, target).Scan(&lockedTarget); err != nil {
+		return ErrInvalid
+	}
 	if enabled {
 		tag, e := tx.Exec(ctx, `INSERT INTO support_agents(user_id,granted_by) SELECT u.id,$2 FROM users u WHERE u.id=$1 AND is_active AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM user_roles WHERE user_id=u.id AND role='staff') ON CONFLICT DO NOTHING`, target, user)
 		if e != nil {
@@ -495,7 +480,7 @@ func (s *Service) SetAgent(ctx context.Context, user, target uuid.UUID, enabled 
 		if _, err = tx.Exec(ctx, `DELETE FROM support_agents WHERE user_id=$1`, target); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `UPDATE support_tickets SET assignee_id=NULL,status=CASE WHEN status='working' THEN 'new' ELSE status END,updated_at=now() WHERE assignee_id=$1`, target); err != nil {
+		if _, err = tx.Exec(ctx, `UPDATE support_tickets SET operations_revision=operations_revision+1,assignee_id=NULL,status=CASE WHEN status='working' THEN 'new' ELSE status END,updated_at=now() WHERE assignee_id=$1`, target); err != nil {
 			return err
 		}
 	}
