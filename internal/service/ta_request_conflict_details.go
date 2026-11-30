@@ -43,7 +43,7 @@ func (s *TARequestService) PreviewConflictSchedule(ctx context.Context, taID, co
 	out := &TAConflictScheduleDetails{Slots: []ConflictScheduleSlot{}, Conflicts: []ScheduleConflictPair{}}
 	var termID uuid.UUID
 	if err := s.pool.QueryRow(ctx, `SELECT tc.term_id, u.first_name || ' ' || u.last_name,
-	 EXISTS (SELECT 1 FROM ta_class_schedules cs WHERE cs.user_id=u.id AND cs.term_id=tc.term_id)
+	 NOT (`+requiresClassScheduleSQL("u.id")+`) OR EXISTS (SELECT 1 FROM ta_class_schedules cs WHERE cs.user_id=u.id AND cs.term_id=tc.term_id)
 	 FROM teaching_courses tc CROSS JOIN users u WHERE tc.id=$1 AND u.id=$2`, courseID, taID).Scan(&termID, &out.TAName, &out.HasSchedule); err != nil {
 		return nil, err
 	}
@@ -55,7 +55,7 @@ func (s *TARequestService) PreviewConflictSchedule(ctx context.Context, taID, co
 	 UNION ALL
 	 SELECT 'own_class', '', COALESCE(cs.course_label,''), '', '', '', 'own_class',
 	        cs.day_of_week, to_char(cs.start_time,'HH24:MI'), to_char(cs.end_time,'HH24:MI'), ''
-	 FROM ta_class_schedules cs WHERE cs.user_id=$2 AND cs.term_id=$3 AND NOT cs.is_wba
+	 FROM ta_class_schedules cs WHERE cs.user_id=$2 AND cs.term_id=$3 AND NOT cs.is_wba AND `+requiresClassScheduleSQL("cs.user_id")+`
 	 UNION ALL
 	 SELECT DISTINCT 'teaching', tc.id::text, tc.code, tc.name_th, sec.id::text, sec.sec_no,
 	        ss.kind::text, ss.day_of_week, to_char(ss.start_time,'HH24:MI'), to_char(ss.end_time,'HH24:MI'), a.state::text

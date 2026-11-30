@@ -100,7 +100,7 @@ var announceFilters = map[string]announceFilter{
 		// The same emptiness that blocks work-log writes, so the notice reaches
 		// exactly the people the system is currently refusing.
 		SQL: `EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role = 'ta')
-		      AND NOT EXISTS (
+		      AND ` + requiresClassScheduleSQL("u.id") + ` AND NOT EXISTS (
 		        SELECT 1 FROM ta_class_schedules cs
 		         WHERE cs.user_id = u.id AND cs.term_id = $1
 		      )`,

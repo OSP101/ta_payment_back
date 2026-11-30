@@ -71,7 +71,7 @@ func (s *AppointmentOrderService) remindTimetable(ctx context.Context, actor, te
 		JOIN ta_request_assignments a ON a.request_id = r.id AND a.state <> 'dropped'
 		JOIN users u ON u.id = a.ta_id
 		LEFT JOIN ta_profiles tp ON tp.user_id = u.id
-		WHERE r.status = 'submitted'
+		WHERE r.status = 'submitted' AND `+requiresClassScheduleSQL("a.ta_id")+`
 		  AND NOT EXISTS (SELECT 1 FROM ta_class_schedules cs WHERE cs.user_id = a.ta_id AND cs.term_id = $1)
 		  AND ($2::uuid[] IS NULL OR a.ta_id = ANY($2))
 		  AND ($3::uuid[] IS NULL OR r.id = ANY($3))

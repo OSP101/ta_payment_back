@@ -55,7 +55,7 @@ func sectionClash(ctx context.Context, q querier, taID, sectionID uuid.UUID) (to
 		       COUNT(*) FILTER (WHERE `+BlockingSessionSQL("ss")+` AND EXISTS (
 		           SELECT 1 FROM ta_class_schedules cs
 		           WHERE cs.user_id = $1
-		             AND NOT cs.is_wba
+		             AND NOT cs.is_wba AND `+requiresClassScheduleSQL("cs.user_id")+`
 		             AND cs.term_id = (
 		                 SELECT tc.term_id FROM sections sx
 		                 JOIN teaching_courses tc ON tc.id = sx.teaching_course_id
@@ -132,7 +132,7 @@ func sectionClashByKind(ctx context.Context, q rowQuerier, taID, sectionID uuid.
 		       COUNT(*) FILTER (WHERE EXISTS (
 		           SELECT 1 FROM ta_class_schedules cs
 		           WHERE cs.user_id = $1
-		             AND NOT cs.is_wba
+		             AND NOT cs.is_wba AND `+requiresClassScheduleSQL("cs.user_id")+`
 		             AND cs.term_id = (
 		                 SELECT tc.term_id FROM sections sx
 		                 JOIN teaching_courses tc ON tc.id = sx.teaching_course_id
@@ -212,7 +212,7 @@ func sectionClashDetails(ctx context.Context, q rowQuerier, taID, sectionID uuid
 		FROM section_schedules ss
 		JOIN ta_class_schedules cs
 		  ON cs.user_id = $1
-		 AND NOT cs.is_wba
+		 AND NOT cs.is_wba AND `+requiresClassScheduleSQL("cs.user_id")+`
 		 AND cs.term_id = (SELECT tc.term_id FROM sections sx
 		                   JOIN teaching_courses tc ON tc.id = sx.teaching_course_id
 		                   WHERE sx.id = $2)
@@ -275,7 +275,7 @@ func remainingKinds(ctx context.Context, q rowQuerier, taID, sectionID uuid.UUID
 		WHERE ss.section_id = $2
 		  AND NOT EXISTS (
 		      SELECT 1 FROM ta_class_schedules cs
-		      WHERE cs.user_id = $1 AND NOT cs.is_wba
+		      WHERE cs.user_id = $1 AND NOT cs.is_wba AND `+requiresClassScheduleSQL("cs.user_id")+`
 		        AND cs.term_id = (SELECT tc.term_id FROM sections sx
 		                          JOIN teaching_courses tc ON tc.id = sx.teaching_course_id
 		                          WHERE sx.id = $2)
@@ -309,7 +309,7 @@ func tasMissingSchedule(ctx context.Context, q rowQuerier, reqID, termID uuid.UU
 		FROM ta_request_assignments a
 		JOIN users u ON u.id = a.ta_id
 		WHERE a.request_id = $1
-		  AND a.state <> 'dropped'
+		  AND a.state <> 'dropped' AND `+requiresClassScheduleSQL("a.ta_id")+`
 		  AND NOT EXISTS (
 		      SELECT 1 FROM ta_class_schedules cs
 		      WHERE cs.user_id = a.ta_id AND cs.term_id = $2)

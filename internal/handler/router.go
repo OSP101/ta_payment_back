@@ -170,6 +170,23 @@ func MountAPI(api fiber.Router, svc *service.Container, tokens *auth.TokenServic
 	authed := api.Group("", authMiddleware, AccountGuard(svc), AuditContext(), AuditDenied(aud))
 	editGuard := ConcurrentEdits(svc.Pool, svc.Cfg.JWTSecret)
 
+	// Help center owns its optimistic concurrency and message idempotency.
+	supportH := &SupportHandler{Svc: svc}
+	authed.Get("/support/meta", supportH.Meta)
+	authed.Post("/support/attention", supportH.Attention)
+	authed.Get("/support/tickets", supportH.List)
+	authed.Post("/support/tickets", supportH.Create)
+	authed.Get("/support/tickets/:id/messages", supportH.Messages)
+	authed.Post("/support/tickets/:id/messages", supportH.Send)
+	authed.Post("/support/tickets/:id/messages/:message/action", supportH.MessageAction)
+	authed.Delete("/support/attachments/:id", supportH.Discard)
+	authed.Post("/support/tickets/:id/read", supportH.Read)
+	authed.Post("/support/tickets/:id/state", supportH.Update)
+	authed.Get("/support/agents", supportH.Agents)
+	authed.Put("/support/agents/:id", supportH.SetAgent)
+	authed.Get("/support/attachments/:id", supportH.Download)
+	authed.Get("/support/events", supportH.Events())
+
 	// Applied below to routes that generate a PDF/XLSX/ZIP or accept an
 	// upload — every one of those costs real CPU, memory, or (for uploads)
 	// an antivirus scan, unlike a plain JSON GET, so the 600/min baseline
@@ -192,6 +209,7 @@ func MountAPI(api fiber.Router, svc *service.Container, tokens *auth.TokenServic
 	}))
 
 	authed.Get("/me", editGuard, authH.Me)
+	authed.Post("/support/tickets/:id/attachments", heavyLimiter, supportH.Upload)
 	authed.Get("/me/data-export", editGuard, authH.DataExport)
 	authed.Put("/me/preferences", editGuard, authH.SetPreferences)
 	authed.Post("/me/password", editGuard, authH.ChangePassword)

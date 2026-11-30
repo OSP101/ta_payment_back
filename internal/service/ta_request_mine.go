@@ -51,10 +51,10 @@ func (s *TARequestService) ListPendingForTA(ctx context.Context, taID uuid.UUID)
 		           JOIN sections s ON s.id = a.section_id
 		           WHERE a.request_id = r.id AND a.ta_id = $1 AND a.state <> 'dropped'
 		           ORDER BY s.sec_no), '{}'),
-		       NOT EXISTS (SELECT 1 FROM ta_class_schedules cs
+		       `+requiresClassScheduleSQL("$1")+` AND NOT EXISTS (SELECT 1 FROM ta_class_schedules cs
 		                   WHERE cs.user_id = $1 AND cs.term_id = tc.term_id),
 		       (SELECT COUNT(DISTINCT a.ta_id) FROM ta_request_assignments a
-		        WHERE a.request_id = r.id AND a.ta_id <> $1 AND a.state <> 'dropped'
+		        WHERE a.request_id = r.id AND a.ta_id <> $1 AND a.state <> 'dropped' AND `+requiresClassScheduleSQL("a.ta_id")+`
 		          AND NOT EXISTS (SELECT 1 FROM ta_class_schedules cs
 		                          WHERE cs.user_id = a.ta_id AND cs.term_id = tc.term_id))
 		FROM ta_requests r

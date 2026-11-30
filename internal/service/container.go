@@ -11,6 +11,7 @@ import (
 	"ta-payment-back/internal/pii"
 	"ta-payment-back/internal/ssonext"
 	"ta-payment-back/internal/storage"
+	"ta-payment-back/internal/support"
 )
 
 // Container groups all domain services and shared deps.
@@ -53,11 +54,13 @@ type Container struct {
 	RegEnrolment      *RegEnrolmentService
 	Audit             *AuditService
 	MailSettings      *MailSettingsService
+	Support           *support.Service
 }
 
 func NewContainer(pool *pgxpool.Pool, store storage.Store, mailer *mail.Mailer, auditor *audit.Auditor, cfg config.Config, piiCipher *pii.Cipher, totpCipher *pii.Cipher) *Container {
 	observeMailDelivery(mailer, auditor)
 	c := &Container{Pool: pool, Storage: store, Mailer: mailer, Auditor: auditor, Cfg: cfg}
+	c.Support = support.New(pool)
 	c.Sessions = &SessionService{pool: pool}
 	c.Audit = &AuditService{pool: pool, store: store}
 	c.Users = &UserService{pool: pool, aud: auditor}
@@ -112,7 +115,7 @@ func NewContainer(pool *pgxpool.Pool, store storage.Store, mailer *mail.Mailer, 
 		}
 	}
 	c.DataDeletion = &DataDeletionService{
-		pool: pool, aud: auditor, docs: c.Docs, users: c.Users,
+		pool: pool, aud: auditor, docs: c.Docs, users: c.Users, support: c.Support,
 		sessions: c.Sessions, notify: c.Notify, store: store,
 	}
 	c.Enrollments = &EnrollmentService{pool: pool, aud: auditor}

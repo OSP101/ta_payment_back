@@ -1955,11 +1955,12 @@ func (s *TARequestService) checkTADocs(ctx context.Context, q querier, taID uuid
 }
 
 // checkTASchedule verifies the TA recorded a class schedule for the term (a
-// WBA/year-4 row counts). Evaluated independently of docs.
+// WBA/year-4 row counts). Master’s and doctoral students are exempt.
+// Evaluated independently of docs.
 func (s *TARequestService) checkTASchedule(ctx context.Context, q querier, taID, termID uuid.UUID, name string) error {
 	var hasSchedule bool
 	if err := q.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM ta_class_schedules WHERE user_id = $1 AND term_id = $2)`,
+		`SELECT NOT (`+requiresClassScheduleSQL("$1")+`) OR EXISTS (SELECT 1 FROM ta_class_schedules WHERE user_id = $1 AND term_id = $2)`,
 		taID, termID).Scan(&hasSchedule); err != nil {
 		return err
 	}
@@ -1987,7 +1988,7 @@ func (s *TARequestService) checkOwnClassConflict(ctx context.Context, q querier,
 		SELECT COUNT(*) FROM section_schedules ss
 		JOIN sections sec ON sec.id = ss.section_id
 		JOIN teaching_courses tc ON tc.id = sec.teaching_course_id
-		JOIN ta_class_schedules cs ON cs.user_id = $1 AND cs.term_id = tc.term_id AND NOT cs.is_wba
+		JOIN ta_class_schedules cs ON cs.user_id = $1 AND cs.term_id = tc.term_id AND NOT cs.is_wba AND `+requiresClassScheduleSQL("cs.user_id")+`
 		WHERE ss.section_id = $2
 		  -- Lab periods only. A lab puts the TA in a room with students at a
 		  -- fixed hour, so it cannot share a slot with their own class; lecture
@@ -2138,7 +2139,7 @@ func (s *TARequestService) Candidates(ctx context.Context, tcID uuid.UUID, filte
 		         WHERE a.ta_id = u.id AND r.teaching_course_id = $1
 		           AND r.status IN ('submitted', 'approved')
 		           AND a.state <> 'dropped'),
-		       EXISTS (
+		       NOT (`+requiresClassScheduleSQL("u.id")+`) OR EXISTS (
 		         SELECT 1 FROM ta_class_schedules cs
 		         WHERE cs.user_id = u.id AND cs.term_id = $2)
 		FROM matching_users u
@@ -2375,10 +2376,12 @@ func (s *TARequestService) autoDecide(ctx context.Context, tx pgx.Tx, reqID uuid
 		} else {
 			addWarn("docs", t.name, fmt.Sprintf("%s เอกสารครบและได้รับการอนุมัติ", t.name), "", true)
 		}
-		if err := s.checkTASchedule(ctx, tx, t.id, termID, t.name); err != nil {
-			add("schedule", t.name, "", err.Error(), false)
-		} else {
-			add("schedule", t.name, fmt.Sprintf("%s บันทึกตารางเรียนของภาคเรียนแล้ว", t.name), "", true)
+		if t.level != "master" && t.level != "phd" {
+			if err := s.checkTASchedule(ctx, tx, t.id, termID, t.name); err != nil {
+				add("schedule", t.name, "", err.Error(), false)
+			} else {
+				add("schedule", t.name, fmt.Sprintf("%s บันทึกตารางเรียนของภาคเรียนแล้ว", t.name), "", true)
+			}
 		}
 
 		var dupSameCourse bool
@@ -2471,10 +2474,12 @@ func (s *TARequestService) autoDecide(ctx context.Context, tx pgx.Tx, reqID uuid
 		//
 		// Cross-course overlaps also remove only the colliding meetings.
 		// applyCrossSessionOutcome persists those exclusions before this check.
-		if err := s.checkOwnClassConflict(ctx, tx, a.taID, a.secID, a.name); err != nil {
-			addWarn("own_conflict", a.name, "", err.Error(), false)
-		} else {
-			add("own_conflict", a.name, fmt.Sprintf("%s เวลาสอนไม่ทับซ้อนกับตารางเรียนของตัวเอง", a.name), "", true)
+		if a.level != "master" && a.level != "phd" {
+			if err := s.checkOwnClassConflict(ctx, tx, a.taID, a.secID, a.name); err != nil {
+				addWarn("own_conflict", a.name, "", err.Error(), false)
+			} else {
+				add("own_conflict", a.name, fmt.Sprintf("%s เวลาสอนไม่ทับซ้อนกับตารางเรียนของตัวเอง", a.name), "", true)
+			}
 		}
 		if err := s.checkCrossRequestConflict(ctx, tx, a.taID, a.secID, termID, courseID, reqID, []string{"approved"}, a.name); err != nil {
 			addWarn("cross_conflict", a.name, "", "ตัดเฉพาะคาบที่ชนกับวิชาอื่นแล้ว คาบที่ไม่ชนและงานนอกคาบยังขอได้", false)
@@ -2778,7 +2783,7 @@ func (s *TARequestService) Detail(ctx context.Context, reqID uuid.UUID) (*TARequ
 		       +COALESCE(w.check_work_hrs,0)+COALESCE(w.attendance_hrs,0)+COALESCE(w.ug_other_hrs,0)+COALESCE(w.lab_hrs,0)
 		       +COALESCE(w.lab_other_hrs,0),
 		       COALESCE(p.status::text, 'pending'),
-		       EXISTS (SELECT 1 FROM ta_class_schedules cs WHERE cs.user_id = a.ta_id AND cs.term_id = $2),
+		       NOT (`+requiresClassScheduleSQL("a.ta_id")+`) OR EXISTS (SELECT 1 FROM ta_class_schedules cs WHERE cs.user_id = a.ta_id AND cs.term_id = $2),
 		       a.section_id, a.state::text, a.state_reason, to_jsonb(w)
 		FROM ta_request_assignments a
 		JOIN sections sec ON sec.id = a.section_id

@@ -14,7 +14,7 @@ import (
 func sectionAvailabilityByKind(ctx context.Context, q rowQuerier, taID, sectionID uuid.UUID, cross map[uuid.UUID][]string) (kindClash, map[string]float64, error) {
 	rows, err := q.Query(ctx, `SELECT ss.id,ss.kind,EXTRACT(EPOCH FROM(ss.end_time-ss.start_time))/3600,EXISTS(
  SELECT 1 FROM ta_class_schedules cs JOIN teaching_courses tc ON tc.term_id=cs.term_id JOIN sections sec ON sec.teaching_course_id=tc.id
- WHERE sec.id=$2 AND cs.user_id=$1 AND NOT cs.is_wba AND cs.day_of_week=ss.day_of_week AND cs.start_time<ss.end_time AND ss.start_time<cs.end_time)
+ WHERE sec.id=$2 AND cs.user_id=$1 AND NOT cs.is_wba AND `+requiresClassScheduleSQL("cs.user_id")+` AND cs.day_of_week=ss.day_of_week AND cs.start_time<ss.end_time AND ss.start_time<cs.end_time)
  FROM section_schedules ss WHERE ss.section_id=$2`, taID, sectionID)
 	if err != nil {
 		return nil, nil, err

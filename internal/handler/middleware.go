@@ -243,7 +243,8 @@ func AccountGuard(svc *service.Container) fiber.Handler {
 
 		c.Locals(string(CtxSelectedEnrollment), selectedEnrollmentID)
 
-		if c.Method() != fiber.MethodGet && c.Method() != fiber.MethodHead {
+		// Attention is a background presence lease, never human activity.
+		if c.Method() != fiber.MethodGet && c.Method() != fiber.MethodHead && !strings.HasSuffix(p, "/support/attention") {
 			if err := svc.Sessions.Touch(c.Context(), sid); err != nil {
 				return err
 			}

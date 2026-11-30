@@ -81,7 +81,7 @@ func loadOwnClassBlocks(ctx context.Context, pool *pgxpool.Pool, taID, termID uu
 		SELECT COALESCE(course_label, ''), day_of_week,
 		       TO_CHAR(start_time, 'HH24:MI'), TO_CHAR(end_time, 'HH24:MI')
 		FROM ta_class_schedules
-		WHERE user_id = $1 AND term_id = $2 AND NOT is_wba
+		WHERE user_id = $1 AND term_id = $2 AND NOT is_wba AND `+requiresClassScheduleSQL("$1")+`
 		ORDER BY day_of_week, start_time`, taID, termID)
 	if err != nil {
 		return nil, err

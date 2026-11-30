@@ -80,6 +80,9 @@ func stripCRLF(s string) string {
 }
 
 // Send delivers an HTML-only message. Kept for callers that have no text form.
+// Enabled reports whether a real SMTP transport is configured.
+func (m *Mailer) Enabled() bool { return m != nil && strings.TrimSpace(m.cfg.SMTPHost) != "" }
+
 func (m *Mailer) Send(to, subject, html string) error {
 	return m.SendMessage(Message{To: to, Subject: subject, HTML: html})
 }

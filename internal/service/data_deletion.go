@@ -22,9 +22,11 @@ import (
 
 	"ta-payment-back/internal/audit"
 	"ta-payment-back/internal/storage"
+	"ta-payment-back/internal/support"
 )
 
 type DataDeletionService struct {
+	support  *support.Service
 	pool     *pgxpool.Pool
 	aud      *audit.Auditor
 	docs     *DocsService
@@ -344,6 +346,11 @@ func (s *DataDeletionService) ReviewDeletion(ctx context.Context, actor, request
 // Pulled out of ReviewDeletion so SweepPendingScrubs can retry the exact same
 // work later without duplicating it.
 func (s *DataDeletionService) runScrub(ctx context.Context, actor, userID uuid.UUID, avatarKey *string) error {
+	if s.support != nil {
+		if err := s.support.EraseUser(ctx, userID, s.store); err != nil {
+			return fmt.Errorf("scrub support: %w", err)
+		}
+	}
 	if s.docs != nil {
 		if err := s.docs.ScrubUserDocuments(ctx, actor, userID); err != nil {
 			return fmt.Errorf("scrub documents: %w", err)

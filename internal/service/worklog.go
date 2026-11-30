@@ -2188,7 +2188,7 @@ func (s *WorkLogService) ScheduleBusyBlocks(ctx context.Context, actor, assignme
 		       COALESCE(NULLIF(cs.course_code,''), NULLIF(cs.course_name,''),
 		                NULLIF(cs.course_label,''), 'คาบเรียน')
 		FROM ta_class_schedules cs
-		WHERE cs.user_id = $1 AND cs.term_id = $2 AND NOT cs.is_wba`, taID, termID)
+		WHERE cs.user_id = $1 AND cs.term_id = $2 AND NOT cs.is_wba AND `+requiresClassScheduleSQL("cs.user_id")+``, taID, termID)
 	if err != nil {
 		return nil, err
 	}
@@ -2358,7 +2358,7 @@ func (s *WorkLogService) enforceReviewNoConflict(ctx context.Context, assignment
 			                NULLIF(cs.course_label,''), ''),
 			       to_char(cs.start_time,'HH24:MI'), to_char(cs.end_time,'HH24:MI')
 			FROM ta_class_schedules cs
-			WHERE cs.user_id = $1 AND cs.term_id = $2 AND NOT cs.is_wba
+			WHERE cs.user_id = $1 AND cs.term_id = $2 AND NOT cs.is_wba AND `+requiresClassScheduleSQL("cs.user_id")+`
 			  AND cs.day_of_week = $3
 			  AND cs.start_time < $5::time AND cs.end_time > $4::time
 			LIMIT 1`, taID, termID, in.DayOfWeek, in.StartTime, in.EndTime).Scan(&label, &st, &en)
@@ -3358,7 +3358,8 @@ func (s *WorkLogService) List(ctx context.Context, actor, assignmentID uuid.UUID
 }
 
 // assertOwnClassScheduleFilled blocks worklog writes until the TA has entered
-// their OWN class timetable for the term.
+// their OWN class timetable for the term. Master’s and doctoral students
+// are exempt from the gate and own-class conflict checks.
 //
 // The faculty's signed form ("ตารางเรียนและตารางปฏิบัติงาน TA") puts the TA's
 // classes and their TA duties in one weekly grid, and the whole point of that
@@ -3371,13 +3372,13 @@ func (s *WorkLogService) List(ctx context.Context, actor, assignmentID uuid.UUID
 // against an unknown timetable would have to be re-checked later by hand, which
 // is the work this is meant to remove.
 func (s *WorkLogService) assertOwnClassScheduleFilled(ctx context.Context, taID, termID uuid.UUID) error {
-	var n int
+	var ready bool
 	if err := s.pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM ta_class_schedules WHERE user_id = $1 AND term_id = $2`,
-		taID, termID).Scan(&n); err != nil {
+		`SELECT NOT (`+requiresClassScheduleSQL("$1")+`) OR EXISTS (SELECT 1 FROM ta_class_schedules WHERE user_id = $1 AND term_id = $2)`,
+		taID, termID).Scan(&ready); err != nil {
 		return err
 	}
-	if n == 0 {
+	if !ready {
 		return Invalid("กรุณากรอกตารางเรียนของคุณในเทอมนี้ก่อน จึงจะลงเวลาปฏิบัติงานได้ " +
 			"ระบบใช้ตารางเรียนเพื่อออกแบบฟอร์มตารางปฏิบัติงาน และตรวจว่างาน TA ไม่ชนกับคาบเรียนของคุณ (เมนู “ตารางเรียนของฉัน”)")
 	}

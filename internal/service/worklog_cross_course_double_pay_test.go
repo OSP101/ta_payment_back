@@ -62,7 +62,7 @@ func TestTriggerSerializesUncommittedCrossCourseApproval(t *testing.T) {
 		select {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
-		case <-time.After(10*time.Millisecond):
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
 	if err := first.Commit(ctx); err != nil {

@@ -427,6 +427,10 @@ func main() {
 	// Retention sweep: delete on-disk blobs 7 days after approval and mark
 	// file_deleted_at on the row for audit. See docs_review.go.
 	startWorker(services.Docs.RunRetention)
+	startWorker(func(ctx context.Context) { services.Support.RunFileGC(ctx, services.Storage) })
+	if !cfg.IsDemoSlot {
+		startWorker(func(ctx context.Context) { services.Support.RunEmails(ctx, services.SendSupportEmail) })
+	}
 	startWorker(services.RunOperationalMetrics)
 	if cfg.AsyncNotifications {
 		startWorker(services.Notify.RunOutbox)
