@@ -206,6 +206,75 @@ func TestAPI_PacingCancellation(t *testing.T) {
 	}
 }
 
+func TestAPI_InconsistentPrefixCountNarrowsWithoutAcceptingPartialTotals(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		enc := json.NewEncoder(w)
+		if r.URL.Path == "/Validate/tokenservice" {
+			enc.Encode(map[string]string{"token": "guest"})
+			return
+		}
+		if r.URL.Path == "/ComboLev/AllClassinfo" {
+			enc.Encode([]map[string]any{{"comboid": 31, "comboshow": "ตรี ภาคปกติ"}, {"comboid": 34, "comboshow": "ตรี โครงการพิเศษ"}})
+			return
+		}
+		p := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		pattern, level := p[8], p[7]
+		rows := []map[string]any{}
+		for i, code := range []string{"CP321003", "CP351003", "CP351003", "CP424732"} {
+			if !strings.HasPrefix(code, pattern) {
+				continue
+			}
+			special := i == 2
+			if level == "31" && special || level == "34" && !special {
+				continue
+			}
+			row := apiTestRow(i + 1)
+			row["coursecode"] = code
+			rows = append(rows, row)
+		}
+		count := len(rows)
+		if pattern == "CP" || pattern == "CP424732" {
+			count++
+		} // hidden row in REG's count
+		if pattern == "CP4" {
+			t.Error("one requested code should be queried exactly")
+		}
+		enc.Encode([]map[string]any{{"row": 1, "limit": 100, "count": count, "classinfolist": rows}})
+	}))
+	defer srv.Close()
+	c := NewAPI(srv.URL)
+	c.Gap, c.Jitter = 0, 0
+	got, err := c.Fetch(context.Background(), "CP*", 2569, 2, map[string]bool{"CP321003": true, "CP351003": true, "CP424732": true})
+	if !errors.Is(err, ErrLayout) || len(got["CP321003"]) != 1 || len(got["CP351003"]) != 2 || len(got["CP424732"]) != 0 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if hits.Load() != 7 {
+		t.Fatalf("unexpected request fanout: %d", hits.Load())
+	}
+}
+
+func TestAPI_DoesNotNarrowPrefixAfterRateLimit(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/Validate/tokenservice" {
+			json.NewEncoder(w).Encode(map[string]string{"token": "guest"})
+			return
+		}
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(429)
+	}))
+	defer srv.Close()
+	c := NewAPI(srv.URL)
+	c.Gap, c.Jitter = 0, 0
+	_, err := c.Fetch(context.Background(), "CP*", 2569, 2, map[string]bool{"CP321003": true, "CP351003": true})
+	if !errors.Is(err, ErrBusy) || hits.Load() != 2 {
+		t.Fatalf("err=%v requests=%d", err, hits.Load())
+	}
+}
+
 func TestAPI_UnsupportedLevelDoesNotReturnPartialCourseTotal(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		enc := json.NewEncoder(w)

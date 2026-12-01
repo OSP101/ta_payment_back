@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -85,6 +86,18 @@ type apiPage struct {
 	Count   *apiInt     `json:"count"`
 	Classes *[]apiClass `json:"classinfolist"`
 }
+
+// REG sometimes counts hidden/closed rows that it does not return. The
+// affected search is incomplete; never accept that search's partial totals.
+type pageCountError struct {
+	pattern            string
+	expected, received int
+}
+
+func (e *pageCountError) Error() string {
+	return fmt.Sprintf("%v: search %s reported %d classes but returned %d", ErrLayout, e.pattern, e.expected, e.received)
+}
+func (e *pageCountError) Unwrap() error { return ErrLayout }
 
 const apiMaxBody = 8 << 20
 
@@ -246,7 +259,7 @@ func (c *APIClient) pages(ctx context.Context, code string, year, semester int, 
 		}
 		if start+size > total {
 			if len(classes) != total {
-				return nil, ErrLayout
+				return nil, &pageCountError{pattern: code, expected: total, received: len(classes)}
 			}
 			return classes, nil
 		}
@@ -276,6 +289,65 @@ func (c *APIClient) Fetch(ctx context.Context, pattern string, year, semester in
 	if pattern == "" || strings.ContainsAny(pattern, "/?#") {
 		return nil, ErrLayout
 	}
+	return c.fetchNarrowing(ctx, pattern, year, semester, wanted)
+}
+
+// Split only a demonstrably inconsistent count, never network/rate-limit
+// errors. Query only branches containing requested codes. All narrower
+// searches must independently pass the same completeness and term checks.
+func (c *APIClient) fetchNarrowing(ctx context.Context, pattern string, year, semester int, wanted map[string]bool) (map[string][]Section, error) {
+	got, err := c.fetchClasses(ctx, pattern, year, semester, wanted)
+	var mismatch *pageCountError
+	if !errors.As(err, &mismatch) {
+		return got, err
+	}
+	groups := map[string]map[string]bool{}
+	for code := range wanted {
+		if !strings.HasPrefix(code, pattern) || len(code) <= len(pattern) {
+			return nil, err
+		}
+		prefix := code[:len(pattern)+1]
+		if groups[prefix] == nil {
+			groups[prefix] = map[string]bool{}
+		}
+		groups[prefix][code] = true
+	}
+	if len(groups) == 0 {
+		return nil, err
+	}
+	var prefixes []string
+	for p := range groups {
+		prefixes = append(prefixes, p)
+	}
+	sort.Strings(prefixes)
+	out := map[string][]Section{}
+	var incomplete error
+	for _, p := range prefixes {
+		codes := groups[p]
+		// With one requested code there is no benefit to intermediate prefixes.
+		if len(codes) == 1 {
+			for code := range codes {
+				p = code
+			}
+		}
+		rows, branchErr := c.fetchNarrowing(ctx, p, year, semester, codes)
+		if branchErr != nil && !errors.Is(branchErr, ErrLayout) {
+			return nil, branchErr
+		}
+		if branchErr != nil {
+			incomplete = branchErr
+		}
+		for code, sections := range rows {
+			out[code] = sections
+		}
+	}
+	if len(out) == 0 {
+		return nil, incomplete
+	}
+	return out, incomplete
+}
+
+func (c *APIClient) fetchClasses(ctx context.Context, pattern string, year, semester int, wanted map[string]bool) (map[string][]Section, error) {
 	all, err := c.pages(ctx, pattern, year, semester, -9)
 	if err != nil {
 		return nil, err

@@ -109,6 +109,14 @@ func (c *Client) Fetch(ctx context.Context, pattern string, year, semester int, 
 
 // Keep query casing consistent with the legacy form, including next pages.
 func legacyTermQuery(q url.Values, year, semester int) {
+	// ASP treats query names case-insensitively and joins duplicate values.
+	// Next-page links use lowercase; adding uppercase alongside them turns
+	// the year into "2569, 2569" and redirects the search to error.html.
+	for key := range q {
+		if strings.EqualFold(key, "Acadyear") || strings.EqualFold(key, "Semester") {
+			q.Del(key)
+		}
+	}
 	q.Set("Acadyear", strconv.Itoa(year))
 	q.Set("Semester", strconv.Itoa(semester))
 }

@@ -13,6 +13,17 @@ import (
 	"ta-payment-back/internal/regkku"
 )
 
+func TestRegEnrolment_DataMismatchDoesNotMarkWebsiteUnavailable(t *testing.T) {
+	row := regFailure("CP423642", regkku.SourceNew, regkku.ErrLayout)
+	if row.Error == "" || row.Problem != nil {
+		t.Fatalf("course mismatch incorrectly blocked the whole website: %+v", row)
+	}
+	blocked := regFailure("CP423642", regkku.SourceNew, &regkku.AccessError{Status: 429})
+	if blocked.Problem == nil || blocked.Problem.Available {
+		t.Fatal("rate limiting must still disable the source")
+	}
+}
+
 func TestRegSources_CachesAvailabilityAndChecksPermission(t *testing.T) {
 	f := regFixture(t, `'{}'`)
 	newServer, newHits, _ := fakeReg(t, nil)

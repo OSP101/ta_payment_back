@@ -210,10 +210,10 @@ func (s *RegEnrolmentService) Start(ctx context.Context, actor, termID uuid.UUID
 
 	if !backgroundJobs.start(func(parent context.Context) { s.run(parent, termID, j, codes, year, semester) }) {
 		s.mu.Lock()
-		delete(s.jobs,regJobKey{termID,source})
-		s.busy=false
+		delete(s.jobs, regJobKey{termID, source})
+		s.busy = false
 		s.mu.Unlock()
-		return nil,Conflict("ระบบกำลังประมวลผลงานเบื้องหลัง กรุณาลองใหม่ภายหลัง")
+		return nil, Conflict("ระบบกำลังประมวลผลงานเบื้องหลัง กรุณาลองใหม่ภายหลัง")
 	}
 	return snap, nil
 }
@@ -564,7 +564,7 @@ func regFetchError(code string, err error) string {
 	case errors.Is(err, regkku.ErrNotFound):
 		return regErrNotFound
 	case errors.Is(err, regkku.ErrLayout):
-		log.Printf("reg enrolment: %s: page layout not recognised", code)
+		log.Printf("reg enrolment: %s: %v", code, err)
 		return regErrLayout
 	default:
 		if !errors.Is(err, context.Canceled) { // a stop, not a failure
@@ -602,6 +602,11 @@ func (s *RegEnrolmentService) fetchReg(ctx context.Context, source, pattern stri
 }
 
 func regFailure(code, source string, err error) RegEnrolmentRow {
+	// A course-data mismatch is not an outage or access denial. Keep the
+	// source selectable so complete courses and the other provider stay usable.
+	if errors.Is(err, regkku.ErrLayout) {
+		return RegEnrolmentRow{Code: code, Error: regFetchError(code, err)}
+	}
 	problem := regkku.DescribeAccess(source, err)
 	return RegEnrolmentRow{Code: code, Error: regFetchError(code, err), Problem: &problem}
 }

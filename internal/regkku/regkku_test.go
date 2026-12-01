@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -140,11 +141,22 @@ func TestSearch_FollowsPagesAndSendsFacultyInTIS620(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw := r.URL.RawQuery
 		q, _ := url.ParseQuery(raw)
+		for _, key := range []string{"Acadyear", "Semester"} {
+			values := 0
+			for name, v := range q {
+				if strings.EqualFold(name, key) {
+					values += len(v)
+				}
+			}
+			if values != 1 {
+				t.Errorf("ASP receives duplicate %s values: %v", key, q)
+			}
+		}
 		faculties = append(faculties, q.Get("facultyid"))
 		if q.Get("page") == "" {
 			// A course split across pages: CP363205 sec 1 here, sec 2 on page 2.
 			w.Write(enc(`<html>รหัสวิชา: CP* ปีการศึกษา 2569 / 1<TABLE>` + listRow("CP363205", "3613670353", 1, 51, 49) + listRow("CP352201", "11", 1, 50, 19) +
-				`</TABLE><A HREF="class_info_1.asp?facultyid=038วิทยาลัยการคอมพิวเตอร์&amp;coursecode=CP*&amp;maxrow=250&amp;page=2&amp;backto=HOME">[หน้าต่อไป]</A></html>`))
+				`</TABLE><A HREF="class_info_1.asp?facultyid=038วิทยาลัยการคอมพิวเตอร์&amp;acadyear=2569&amp;semester=1&amp;coursecode=CP*&amp;maxrow=250&amp;page=2&amp;backto=HOME">[หน้าต่อไป]</A></html>`))
 			return
 		}
 		w.Write(enc(`<html>รหัสวิชา: CP* ปีการศึกษา 2569 / 1<TABLE>` + listRow("CP363205", "3613670353", 2, 45, 41) + `</TABLE>[หน้าก่อน] [หน้าต่อไป]</html>`))
