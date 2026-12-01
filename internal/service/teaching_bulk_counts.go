@@ -197,7 +197,7 @@ func (s *TeachingService) BulkSetNumStudents(ctx context.Context, actor, termID 
 				"จำนวนใหม่เป็น 0 ทั้งวิชา (เดิม %d คน) งบของวิชานี้จะเป็น 0 ถ้าระบบทะเบียนยังไม่เปิดลงทะเบียน ให้รอดึงใหม่ภายหลัง",
 				orZero(res.OldRegular)+orZero(res.OldSpecial))
 		case dryRun:
-			res.Status, res.Message = s.previewCounts(ctx, id, reg, spc)
+			res.Status, res.Message = s.previewCounts(ctx, id, reg, spc, confirm)
 		default:
 			err := s.setNumStudents(ctx, actor, id, -1, reg, spc, confirm, a.sections)
 			res.Status, res.Message = classifyCountErr(err)
@@ -233,7 +233,7 @@ func dropsToZero(r BulkCountResult) bool {
 // previewCounts runs the write and the budget guard inside a transaction that
 // is always rolled back — the only way to ask guardBudgetChange the exact
 // question the real save will ask, without saving.
-func (s *TeachingService) previewCounts(ctx context.Context, id uuid.UUID, reg, spc int) (string, string) {
+func (s *TeachingService) previewCounts(ctx context.Context, id uuid.UUID, reg, spc int, confirm bool) (string, string) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return "error", "ตรวจสอบไม่สำเร็จ"
@@ -257,7 +257,7 @@ func (s *TeachingService) previewCounts(ctx context.Context, id uuid.UUID, reg, 
 			return classifyCountErr(err)
 		}
 	}
-	return classifyCountErr(guardBudgetChange(ctx, tx, id, before, false))
+	return classifyCountErr(guardBudgetChange(ctx, tx, id, before, confirm))
 }
 
 func classifyCountErr(err error) (string, string) {
