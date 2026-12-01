@@ -184,6 +184,7 @@ func (s *Service) Messages(ctx context.Context, user, ticket uuid.UUID, before i
 }
 
 type SendInput struct {
+	ProblemReport  bool        `json:"problem_report,omitempty"`
 	ArticleID      *uuid.UUID  `json:"article_id,omitempty"`
 	ArticleVersion int         `json:"article_version,omitempty"`
 	ClientID       uuid.UUID   `json:"client_id"`
@@ -197,6 +198,9 @@ func (s *Service) Send(ctx context.Context, user, ticket uuid.UUID, in SendInput
 	var out Message
 	in.Body = strings.TrimSpace(in.Body)
 	if in.ClientID == uuid.Nil || in.Body == "" || utf8.RuneCountInString(in.Body) > 8000 || len(in.Attachments) > 5 {
+		return out, ErrInvalid
+	}
+	if in.ProblemReport && (in.Internal || !validProblemReport(in.Body)) {
 		return out, ErrInvalid
 	}
 	meta, err := s.Access(ctx, user, ticket)
@@ -220,7 +224,8 @@ func (s *Service) Send(ctx context.Context, user, ticket uuid.UUID, in SendInput
 		Attachments    []uuid.UUID
 		ArticleID      *uuid.UUID `json:",omitempty"`
 		ArticleVersion int        `json:",omitempty"`
-	}{in.Body, in.Internal, in.ReplyToID, ids, in.ArticleID, in.ArticleVersion})
+		ProblemReport  bool       `json:",omitempty"`
+	}{in.Body, in.Internal, in.ReplyToID, ids, in.ArticleID, in.ArticleVersion, in.ProblemReport})
 	hash := sha256.Sum256(raw)
 	var seq int64
 	if err = tx.QueryRow(ctx, `SELECT next_seq FROM support_tickets WHERE id=$1 FOR UPDATE`, ticket).Scan(&seq); err != nil {
@@ -312,6 +317,14 @@ func (s *Service) Send(ctx context.Context, user, ticket uuid.UUID, in SendInput
 		}
 		if err = audit.New(s.Pool).LogTx(ctx, tx, audit.Entry{ActorID: &user, Action: "support.message.sent", Entity: "support_ticket", EntityID: ticket.String(), After: map[string]any{"message_id": out.ID, "internal": in.Internal}}); err != nil {
 			return out, err
+		}
+		if in.ProblemReport {
+			if err = takeRate(ctx, tx, user, "problem-report", 10); err != nil {
+				return out, err
+			}
+			if _, err = tx.Exec(ctx, `INSERT INTO support_problem_report_email(message_id,ticket_id) VALUES($1,$2)`, out.ID, ticket); err != nil {
+				return out, err
+			}
 		}
 		if !in.Internal {
 			if err = queueAttention(ctx, tx, ticket, user, seq, false); err != nil {

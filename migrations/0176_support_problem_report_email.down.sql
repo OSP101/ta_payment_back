@@ -1,0 +1,1 @@
+DROP TABLE support_problem_report_email;

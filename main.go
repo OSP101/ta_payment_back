@@ -430,6 +430,9 @@ func main() {
 	startWorker(func(ctx context.Context) { services.Support.RunFileGC(ctx, services.Storage) })
 	if !cfg.IsDemoSlot {
 		startWorker(func(ctx context.Context) { services.Support.RunEmails(ctx, services.SendSupportEmail) })
+		startWorker(func(ctx context.Context) {
+			services.Support.RunProblemReportEmails(ctx, services.SendProblemReportEmail)
+		})
 	}
 	startWorker(services.RunOperationalMetrics)
 	if cfg.AsyncNotifications {
