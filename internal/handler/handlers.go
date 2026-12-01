@@ -740,9 +740,9 @@ func (h *TeachingHandler) BulkNumStudents(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"items": items})
 }
 
-// Suspended for handover. Re-enable only together with the frontend gate in
-// app/staff/teaching/regSources.ts. Status/stop remain usable for old clients.
-const regEnrolmentEnabled = false
+// Keep this switch aligned with the frontend gate in
+// app/staff/teaching/regSources.ts.
+const regEnrolmentEnabled = true
 
 func regEnrolmentSuspended() error {
 	return fiber.NewError(fiber.StatusServiceUnavailable,

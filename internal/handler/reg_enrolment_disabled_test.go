@@ -8,27 +8,30 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-// No service/database is provided: suspension must return before starting
-// jobs or probing either REG website, even for clients calling the API directly.
-func TestRegEnrolmentSuspendedForHandover(t *testing.T) {
+// Invalid requests must be validated by the enabled route before touching
+// the service/database. Both providers remain selectable by valid clients.
+func TestRegEnrolmentEnabledValidatesRequests(t *testing.T) {
+	if !regEnrolmentEnabled {
+		t.Fatal("REG retrieval must be enabled")
+	}
 	app := fiber.New()
 	h := &TeachingHandler{}
-	app.Get("/reg-enrolment/sources", h.RegSources)
 	app.Post("/terms/:id/reg-enrolment", h.StartRegEnrolment)
-	for _, tc := range []struct{ method, path, body string }{
-		{"GET", "/reg-enrolment/sources", ""},
-		{"POST", "/terms/00000000-0000-0000-0000-000000000001/reg-enrolment", `{"scope":"all","source":"new"}`},
-		{"POST", "/terms/00000000-0000-0000-0000-000000000001/reg-enrolment", `{"scope":"requested","source":"legacy"}`},
+	for _, tc := range []struct{ path, body string }{
+		{"/terms/invalid/reg-enrolment", `{"scope":"all","source":"new"}`},
+		{"/terms/invalid/reg-enrolment", `{"scope":"requested","source":"legacy"}`},
+		{"/terms/00000000-0000-0000-0000-000000000001/reg-enrolment", `{"scope":"invalid","source":"new"}`},
+		{"/terms/00000000-0000-0000-0000-000000000001/reg-enrolment", `{"scope":"all","source":"unknown"}`},
 	} {
-		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req := httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
 		res, err := app.Test(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		res.Body.Close()
-		if res.StatusCode != fiber.StatusServiceUnavailable {
-			t.Fatalf("%s %s status=%d, want 503", tc.method, tc.path, res.StatusCode)
+		if res.StatusCode != fiber.StatusBadRequest {
+			t.Fatalf("%s status=%d, want 400", tc.path, res.StatusCode)
 		}
 	}
 }
