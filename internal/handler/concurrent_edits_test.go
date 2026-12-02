@@ -360,3 +360,37 @@ func TestEditTriggersTrackCatalogAndTermChanges(t *testing.T) {
 		}
 	}
 }
+
+func TestWorklogInsertClassification(t *testing.T) {
+	for _, tt := range []struct {
+		method, route, body string
+		want                bool
+	}{
+		{"PUT", "/api/v1/assignments/:id/worklog", `{}`, true},
+		{"PUT", "/api/v1/assignments/:id/worklog", `{"id":null}`, true},
+		{"PUT", "/api/v1/assignments/:id/worklog", `{"id":"00000000-0000-0000-0000-000000000000"}`, true},
+		{"PUT", "/api/demo/w/:slot/assignments/:id/worklog", `{}`, true},
+		{"PUT", "/api/v1/assignments/:id/worklog", `{"id":"` + uuid.NewString() + `"}`, false},
+		{"PUT", "/api/v1/assignments/:id/worklog", `{"id":"invalid"}`, false},
+		{"PUT", "/api/v1/assignments/:id/worklog", `{`, false},
+		{"POST", "/api/v1/assignments/:id/worklog/submit", `{}`, false},
+		{"PUT", "/api/v1/staff/worklogs", `{}`, false},
+		{"DELETE", "/api/v1/assignments/:id/worklog/:logId", `{}`, false},
+	} {
+		t.Run(tt.method+tt.route+tt.body, func(t *testing.T) {
+			app := fiber.New()
+			app.Add(tt.method, tt.route, func(c *fiber.Ctx) error {
+				if got := editWorklogInsert(c); got != tt.want {
+					t.Errorf("insert=%v want %v", got, tt.want)
+				}
+				return c.SendStatus(200)
+			})
+			path := strings.NewReplacer(":slot", "1", ":id", uuid.NewString(), ":logId", uuid.NewString()).Replace(tt.route)
+			r, err := app.Test(httptest.NewRequest(tt.method, path, strings.NewReader(tt.body)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Body.Close()
+		})
+	}
+}

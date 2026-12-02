@@ -125,7 +125,7 @@ func ConcurrentEdits(pool *pgxpool.Pool, secret string) fiber.Handler {
 		var input map[string]json.RawMessage
 		_ = json.Unmarshal(c.Body(), &input)
 		unsafe := method != fiber.MethodPost || len(input["id"]) > 0 || editTransition(c.Path()) || editExistingResource(c.Route().Path)
-		if unsafe {
+		if unsafe && !editWorklogInsert(c) {
 			for _, scope := range scopes {
 				if err := checkEditSnapshot(c, conn, secret, actor, scope); err != nil {
 					return err
@@ -188,6 +188,21 @@ func ConcurrentEdits(pool *pgxpool.Pool, secret string) fiber.Handler {
 		}
 		return err
 	}
+}
+
+// The worklog PUT also creates rows. With no row ID the service always
+// generates a new ID and validates current ownership, schedules, month locks
+// and hour limits; it cannot overwrite a stale row. Another TA's course edit
+// must not prevent this append. Keep course serialization and command receipts,
+// and require snapshots as before for updates, deletes and transitions.
+func editWorklogInsert(c *fiber.Ctx) bool {
+	if c.Method() != fiber.MethodPut || !strings.HasSuffix(c.Route().Path, "/assignments/:id/worklog") {
+		return false
+	}
+	var in struct {
+		ID uuid.UUID `json:"id"`
+	}
+	return json.Unmarshal(c.Body(), &in) == nil && in.ID == uuid.Nil
 }
 
 func checkEditSnapshot(c *fiber.Ctx, conn *pgx.Conn, secret string, actor uuid.UUID, scope string) error {
