@@ -148,8 +148,12 @@ func (s *WorkloadService) ListClasses(ctx context.Context, userID, termID uuid.U
 // already treats as locked for work logs; the schedule now follows the same
 // line rather than inventing a second notion of "too late".
 func (s *WorkloadService) ScheduleLockedReason(ctx context.Context, userID, termID uuid.UUID) (string, error) {
+	return scheduleLockedReason(ctx, s.pool, userID, termID)
+}
+
+func scheduleLockedReason(ctx context.Context, q querier, userID, termID uuid.UUID) (string, error) {
 	var n int
-	if err := s.pool.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		SELECT COUNT(*)
 		FROM submission_period_status st
 		JOIN submission_periods sp ON sp.id = st.submission_period_id
@@ -166,11 +170,15 @@ func (s *WorkloadService) ScheduleLockedReason(ctx context.Context, userID, term
 // OwnScheduleLockedReason adds the appointment gate for TA self-service only.
 // Staff corrections still use ScheduleLockedReason to preserve payout locks.
 func (s *WorkloadService) OwnScheduleLockedReason(ctx context.Context, userID, termID uuid.UUID) (string, error) {
-	if reason, err := s.ScheduleLockedReason(ctx, userID, termID); err != nil || reason != "" {
+	return ownScheduleLockedReason(ctx, s.pool, userID, termID)
+}
+
+func ownScheduleLockedReason(ctx context.Context, q querier, userID, termID uuid.UUID) (string, error) {
+	if reason, err := scheduleLockedReason(ctx, q, userID, termID); err != nil || reason != "" {
 		return reason, err
 	}
 	var issued bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM appointment_order_items i JOIN teaching_courses tc ON tc.id=i.teaching_course_id WHERE i.ta_id=$1 AND tc.term_id=$2)`, userID, termID).Scan(&issued); err != nil {
+	if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM appointment_order_items i JOIN teaching_courses tc ON tc.id=i.teaching_course_id WHERE i.ta_id=$1 AND tc.term_id=$2)`, userID, termID).Scan(&issued); err != nil {
 		return "", err
 	}
 	if issued {
@@ -545,7 +553,7 @@ func (s *WorkloadService) replaceClasses(ctx context.Context, actor, userID, ter
 		return err
 	}
 	if actor == userID {
-		if reason, err := s.OwnScheduleLockedReason(ctx, userID, termID); err != nil {
+		if reason, err := ownScheduleLockedReason(ctx, tx, userID, termID); err != nil {
 			return err
 		} else if reason != "" {
 			return Conflict(reason)
