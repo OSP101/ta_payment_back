@@ -135,3 +135,17 @@ func (h *ScheduleChangeHandler) Create(c *fiber.Ctx) error {
 	}
 	return c.Status(201).JSON(out)
 }
+
+func (h *ScheduleChangeHandler) ConfirmResubmission(c *fiber.Ctx) error {
+	var in struct {
+		TermID  uuid.UUID `json:"term_id"`
+		ResetID uuid.UUID `json:"reset_id"`
+	}
+	if err := c.BodyParser(&in); err != nil {
+		return fiber.ErrBadRequest
+	}
+	if err := h.Svc.Workload.ConfirmScheduleResubmission(c.UserContext(), UserID(c), in.TermID, in.ResetID); err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"ok": true})
+}

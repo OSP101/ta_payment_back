@@ -206,6 +206,7 @@ func MountAPI(api fiber.Router, svc *service.Container, tokens *auth.TokenServic
 	scheduleChangeH := &ScheduleChangeHandler{Svc: svc}
 	supportRoutes.Get("/schedule-change-requests", RequireRole(rbac.RoleTA), scheduleChangeH.List)
 	supportRoutes.Post("/schedule-change-requests", RequireRole(rbac.RoleTA), scheduleChangeH.Create)
+	supportRoutes.Post("/schedule-resubmission", RequireRole(rbac.RoleTA), scheduleChangeH.ConfirmResubmission)
 	supportRoutes.Get("/tickets/:id/schedule-change", scheduleChangeH.ForTicket)
 	supportRoutes.Post("/tickets/:id/schedule-change/decision", RequireRole(rbac.RoleTA, rbac.RoleAdmin, rbac.RoleStaff), scheduleChangeH.Decide)
 	supportRoutes.Get("/events", supportH.Events())

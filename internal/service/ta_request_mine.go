@@ -31,7 +31,8 @@ type MyPendingRequest struct {
 	// legacy multi-TA request are none of this TA's business.
 	Sections []string `json:"sections"`
 	// WaitingOnMe: this TA has no timetable for the request's term.
-	WaitingOnMe bool `json:"waiting_on_me"`
+	WaitingOnMe          bool `json:"waiting_on_me"`
+	RequiresResubmission bool `json:"requires_resubmission"`
 	// WaitingOnOthers: other TAs on a pre-0149 shared request still owe one.
 	// Counted, not named — their progress is not this TA's to read.
 	WaitingOnOthers int `json:"waiting_on_others"`
@@ -51,10 +52,11 @@ func (s *TARequestService) ListPendingForTA(ctx context.Context, taID uuid.UUID)
 		           JOIN sections s ON s.id = a.section_id
 		           WHERE a.request_id = r.id AND a.ta_id = $1 AND a.state <> 'dropped'
 		           ORDER BY s.sec_no), '{}'),
-		       `+requiresClassScheduleSQL("$1")+` AND NOT ta_has_class_schedule($1,tc.term_id),
+		       (`+requiresClassScheduleSQL("$1")+` OR EXISTS(SELECT 1 FROM ta_schedule_resubmissions z WHERE z.user_id=$1 AND z.term_id=tc.term_id AND z.submitted_at IS NULL)) AND NOT ta_has_class_schedule($1,tc.term_id),
 		       (SELECT COUNT(DISTINCT a.ta_id) FROM ta_request_assignments a
-		        WHERE a.request_id = r.id AND a.ta_id <> $1 AND a.state <> 'dropped' AND `+requiresClassScheduleSQL("a.ta_id")+`
-		          AND NOT ta_has_class_schedule(a.ta_id,tc.term_id))
+		        WHERE a.request_id = r.id AND a.ta_id <> $1 AND a.state <> 'dropped' AND (`+requiresClassScheduleSQL("a.ta_id")+` OR EXISTS(SELECT 1 FROM ta_schedule_resubmissions z WHERE z.user_id=a.ta_id AND z.term_id=tc.term_id AND z.submitted_at IS NULL))
+		          AND NOT ta_has_class_schedule(a.ta_id,tc.term_id)),
+ EXISTS(SELECT 1 FROM ta_schedule_resubmissions z WHERE z.user_id=$1 AND z.term_id=tc.term_id AND z.submitted_at IS NULL)
 		FROM ta_requests r
 		JOIN teaching_courses tc ON tc.id = r.teaching_course_id
 		JOIN academic_terms at ON at.id = tc.term_id
@@ -72,7 +74,7 @@ func (s *TARequestService) ListPendingForTA(ctx context.Context, taID uuid.UUID)
 		var p MyPendingRequest
 		if err := rows.Scan(&p.ID, &p.TeachingCourseID, &p.Code, &p.AltCodes, &p.NameTH, &p.TermID,
 			&p.AcademicYear, &p.Semester, &p.LecturerName, &p.SubmittedAt,
-			&p.Sections, &p.WaitingOnMe, &p.WaitingOnOthers); err != nil {
+			&p.Sections, &p.WaitingOnMe, &p.WaitingOnOthers, &p.RequiresResubmission); err != nil {
 			return nil, err
 		}
 		if p.AltCodes == nil {

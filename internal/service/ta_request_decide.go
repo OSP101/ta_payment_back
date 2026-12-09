@@ -309,10 +309,8 @@ func tasMissingSchedule(ctx context.Context, q rowQuerier, reqID, termID uuid.UU
 		FROM ta_request_assignments a
 		JOIN users u ON u.id = a.ta_id
 		WHERE a.request_id = $1
-		  AND a.state <> 'dropped' AND `+requiresClassScheduleSQL("a.ta_id")+`
-		  AND NOT EXISTS (
-		      SELECT 1 FROM ta_class_schedules cs
-		      WHERE cs.user_id = a.ta_id AND cs.term_id = $2)
+		  AND a.state <> 'dropped' AND (`+requiresClassScheduleSQL("a.ta_id")+` OR EXISTS(SELECT 1 FROM ta_schedule_resubmissions z WHERE z.user_id=a.ta_id AND z.term_id=$2 AND z.submitted_at IS NULL))
+		  AND NOT ta_has_class_schedule(a.ta_id,$2)
 		ORDER BY name`, reqID, termID)
 	if err != nil {
 		return nil, err
@@ -869,6 +867,14 @@ func (s *TARequestService) finalize(ctx context.Context, reqID, termID uuid.UUID
 		return err
 	}
 	if status != "submitted" {
+		return nil
+	}
+
+	missing, err = tasMissingSchedule(ctx, tx, reqID, termID)
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
 		return nil
 	}
 

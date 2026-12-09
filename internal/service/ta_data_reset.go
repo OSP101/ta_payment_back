@@ -109,6 +109,10 @@ func (s *WorkloadService) ResetTAData(ctx context.Context, actor, target uuid.UU
 		if _, err := tx.Exec(ctx, `DELETE FROM ta_class_schedules WHERE user_id=$1 AND term_id=$2`, target, in.TermID); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `SELECT ta_wait_for_replacement_schedule($1,$2,$3,$4)`, target, in.TermID, actor, in.Reason); err != nil {
+			return err
+		}
+
 	}
 	if len(in.Documents) > 0 {
 		var status string
@@ -157,9 +161,6 @@ func (s *WorkloadService) ResetTAData(ctx context.Context, actor, target uuid.UU
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
-	}
-	if in.Schedule && s.requests != nil {
-		return s.requests.ReevaluateForTA(ctx, target, in.TermID)
 	}
 	return nil
 }

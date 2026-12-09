@@ -2191,7 +2191,7 @@ func (h *WorkloadHandler) ListClasses(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(fiber.Map{"blocks": out, "locked": reason != "", "lock_reason": reason, "appointment_issued": access.AppointmentIssued, "can_request_change": access.CanRequest, "change_lock_reason": access.Reason})
+	return c.JSON(fiber.Map{"blocks": out, "locked": reason != "", "lock_reason": reason, "appointment_issued": access.AppointmentIssued, "can_request_change": access.CanRequest, "change_lock_reason": access.Reason, "needs_schedule_resubmission": access.NeedsResubmission, "schedule_resubmission_id": access.ResubmissionID})
 }
 
 // ListClassesForTA / ReplaceClassesForTA — staff view and correct a TA's

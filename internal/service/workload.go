@@ -184,6 +184,11 @@ func ownScheduleLockedReason(ctx context.Context, q querier, userID, termID uuid
 	if reason, err := scheduleLockedReason(ctx, q, userID, termID); err != nil || reason != "" {
 		return reason, err
 	}
+	if reset, err := pendingScheduleResubmission(ctx, q, userID, termID); err != nil {
+		return "", err
+	} else if reset != nil {
+		return "", nil
+	}
 	var issued bool
 	if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM appointment_order_items i JOIN teaching_courses tc ON tc.id=i.teaching_course_id WHERE i.ta_id=$1 AND tc.term_id=$2)`, userID, termID).Scan(&issued); err != nil {
 		return "", err

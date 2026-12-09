@@ -36,9 +36,11 @@ func lockScheduleChange(ctx context.Context, tx pgx.Tx, user, term uuid.UUID) er
 }
 
 type ScheduleChangeAccess struct {
-	AppointmentIssued bool   `json:"appointment_issued"`
-	CanRequest        bool   `json:"can_request_change"`
-	Reason            string `json:"change_lock_reason"`
+	NeedsResubmission bool       `json:"needs_schedule_resubmission"`
+	ResubmissionID    *uuid.UUID `json:"schedule_resubmission_id,omitempty"`
+	AppointmentIssued bool       `json:"appointment_issued"`
+	CanRequest        bool       `json:"can_request_change"`
+	Reason            string     `json:"change_lock_reason"`
 }
 
 func (s *WorkloadService) ScheduleChangeAccess(ctx context.Context, user, term uuid.UUID) (ScheduleChangeAccess, error) {
@@ -50,6 +52,14 @@ func (s *WorkloadService) ScheduleChangeAccess(ctx context.Context, user, term u
 	}
 	if out.Reason, err = s.ScheduleLockedReason(ctx, user, term); err != nil {
 		return out, err
+	}
+	out.ResubmissionID, err = pendingScheduleResubmission(ctx, s.pool, user, term)
+	if err != nil {
+		return out, err
+	}
+	out.NeedsResubmission = out.ResubmissionID != nil
+	if out.NeedsResubmission && out.Reason == "" {
+		out.Reason = scheduleResubmissionReason
 	}
 	out.CanRequest = out.AppointmentIssued && out.Reason == ""
 	return out, nil
@@ -201,6 +211,11 @@ func (s *WorkloadService) CreateScheduleChange(ctx context.Context, user uuid.UU
 		return out, false, err
 	} else if reason != "" {
 		return out, false, Conflict(reason)
+	}
+	if pending, e := pendingScheduleResubmission(ctx, tx, user, in.TermID); e != nil {
+		return out, false, e
+	} else if pending != nil {
+		return out, false, Conflict(scheduleResubmissionReason)
 	}
 	all, err := loadChangeClasses(ctx, tx, user, in.TermID)
 	if err != nil {
