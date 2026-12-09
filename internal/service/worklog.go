@@ -3374,7 +3374,7 @@ func (s *WorkLogService) List(ctx context.Context, actor, assignmentID uuid.UUID
 func (s *WorkLogService) assertOwnClassScheduleFilled(ctx context.Context, taID, termID uuid.UUID) error {
 	var ready bool
 	if err := s.pool.QueryRow(ctx,
-		`SELECT NOT (`+requiresClassScheduleSQL("$1")+`) OR EXISTS (SELECT 1 FROM ta_class_schedules WHERE user_id = $1 AND term_id = $2)`,
+		`SELECT NOT (`+requiresClassScheduleSQL("$1")+`) OR ta_has_class_schedule($1,$2)`,
 		taID, termID).Scan(&ready); err != nil {
 		return err
 	}

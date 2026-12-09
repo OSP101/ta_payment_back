@@ -118,6 +118,12 @@ func (s *TARequestService) addSections(ctx context.Context, actor uuid.UUID, pri
 		return nil, err
 	}
 
+	if why, err := scheduleLockedReason(ctx, tx, in.TAID, termID); err != nil {
+		return nil, err
+	} else if why != "" {
+		return nil, Conflict(why)
+	}
+
 	// The TA must already be on this request; their level and enrollment
 	// snapshot carry over from the existing rows so one request never holds
 	// two versions of the same person.

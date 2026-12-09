@@ -233,8 +233,7 @@ func (s *AppointmentOrderService) skippedCourses(ctx context.Context, termID uui
 			JOIN users u ON u.id = a.ta_id
 			LEFT JOIN ta_profiles tp ON tp.user_id = u.id
 			WHERE r.teaching_course_id = tc.id AND r.status = 'submitted' AND `+requiresClassScheduleSQL("a.ta_id")+`
-			  AND NOT EXISTS (SELECT 1 FROM ta_class_schedules cs
-			                   WHERE cs.user_id = a.ta_id AND cs.term_id = $1)
+			  AND NOT ta_has_class_schedule(a.ta_id,$1)
 		) w ON TRUE
 		WHERE tc.term_id = $1
 		  AND EXISTS (SELECT 1 FROM ta_requests r

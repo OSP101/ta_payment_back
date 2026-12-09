@@ -214,6 +214,15 @@ func (s *Service) Mutate(ctx context.Context, user, ticket, id uuid.UUID, action
 	if err = tx.QueryRow(ctx, `SELECT id FROM support_tickets WHERE id=$1 FOR UPDATE`, ticket).Scan(&lock); err != nil {
 		return Message{}, err
 	}
+	if action == "edit" || action == "withdraw" {
+		var evidence bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ta_schedule_change_requests r JOIN support_attachments a ON a.id=r.evidence_id WHERE r.ticket_id=$1 AND a.message_id=$2)`, ticket, id).Scan(&evidence); err != nil {
+			return Message{}, err
+		}
+		if evidence {
+			return Message{}, ErrForbidden
+		}
+	}
 	var sender uuid.UUID
 	var private bool
 	var created time.Time

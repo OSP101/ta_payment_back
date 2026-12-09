@@ -200,6 +200,14 @@ func MountAPI(api fiber.Router, svc *service.Container, tokens *auth.TokenServic
 	supportRoutes.Get("/agents", supportH.Agents)
 	supportRoutes.Put("/agents/:id", supportH.SetAgent)
 	supportRoutes.Get("/attachments/:id", supportH.Download)
+	// Like other help-center operations, decisions use their own immutable
+	// request status, schedule snapshot and transaction locks. They can also
+	// be withdrawn from the timetable's request history without opening chat.
+	scheduleChangeH := &ScheduleChangeHandler{Svc: svc}
+	supportRoutes.Get("/schedule-change-requests", RequireRole(rbac.RoleTA), scheduleChangeH.List)
+	supportRoutes.Post("/schedule-change-requests", RequireRole(rbac.RoleTA), scheduleChangeH.Create)
+	supportRoutes.Get("/tickets/:id/schedule-change", scheduleChangeH.ForTicket)
+	supportRoutes.Post("/tickets/:id/schedule-change/decision", RequireRole(rbac.RoleTA, rbac.RoleAdmin, rbac.RoleStaff), scheduleChangeH.Decide)
 	supportRoutes.Get("/events", supportH.Events())
 
 	// Applied below to routes that generate a PDF/XLSX/ZIP or accept an

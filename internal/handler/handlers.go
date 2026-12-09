@@ -2187,7 +2187,11 @@ func (h *WorkloadHandler) ListClasses(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(fiber.Map{"blocks": out, "locked": reason != "", "lock_reason": reason})
+	access, err := h.Svc.Workload.ScheduleChangeAccess(c.Context(), UserID(c), termID)
+	if err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"blocks": out, "locked": reason != "", "lock_reason": reason, "appointment_issued": access.AppointmentIssued, "can_request_change": access.CanRequest, "change_lock_reason": access.Reason})
 }
 
 // ListClassesForTA / ReplaceClassesForTA — staff view and correct a TA's
@@ -2210,6 +2214,13 @@ func (h *WorkloadHandler) ListClassesForTA(c *fiber.Ctx) error {
 	reason, err := h.Svc.Workload.ScheduleLockedReason(c.Context(), taID, termID)
 	if err != nil {
 		return err
+	}
+	if reason == "" {
+		if issued, e := h.Svc.Workload.ScheduleChangeAccess(c.Context(), taID, termID); e != nil {
+			return e
+		} else if issued.AppointmentIssued {
+			reason = "ออกใบแต่งตั้งแล้ว กรุณาตรวจคำร้องแก้ไขตารางเรียนในศูนย์ช่วยเหลือ"
+		}
 	}
 	return c.JSON(fiber.Map{"blocks": out, "locked": reason != "", "lock_reason": reason})
 }

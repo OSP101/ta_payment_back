@@ -81,8 +81,18 @@ func (s *WorkloadService) ResetTAData(ctx context.Context, actor, target uuid.UU
 		if !exists {
 			return Invalid("ไม่พบภาคเรียนและปีการศึกษาที่เลือก")
 		}
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 7))`, "ta_class_schedules/"+target.String()+"/"+in.TermID.String()); err != nil {
+		if err := lockScheduleChange(ctx, tx, target, in.TermID); err != nil {
 			return err
+		}
+		if reason, err := scheduleLockedReason(ctx, tx, target, in.TermID); err != nil {
+			return err
+		} else if reason != "" {
+			return Conflict(reason)
+		}
+		if issued, err := termAppointmentIssued(ctx, tx, target, in.TermID); err != nil {
+			return err
+		} else if issued {
+			return Conflict(scheduleRequestRequired)
 		}
 		var locked bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM submission_period_status st JOIN submission_periods sp ON sp.id=st.submission_period_id WHERE st.ta_id=$1 AND sp.term_id=$2 AND st.status IN ('exported','finance_sent'))`, target, in.TermID).Scan(&locked); err != nil {

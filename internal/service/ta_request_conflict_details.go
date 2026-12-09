@@ -43,7 +43,7 @@ func (s *TARequestService) PreviewConflictSchedule(ctx context.Context, taID, co
 	out := &TAConflictScheduleDetails{Slots: []ConflictScheduleSlot{}, Conflicts: []ScheduleConflictPair{}}
 	var termID uuid.UUID
 	if err := s.pool.QueryRow(ctx, `SELECT tc.term_id, u.first_name || ' ' || u.last_name,
-	 NOT (`+requiresClassScheduleSQL("u.id")+`) OR EXISTS (SELECT 1 FROM ta_class_schedules cs WHERE cs.user_id=u.id AND cs.term_id=tc.term_id)
+	 NOT (`+requiresClassScheduleSQL("u.id")+`) OR ta_has_class_schedule(u.id,tc.term_id)
 	 FROM teaching_courses tc CROSS JOIN users u WHERE tc.id=$1 AND u.id=$2`, courseID, taID).Scan(&termID, &out.TAName, &out.HasSchedule); err != nil {
 		return nil, err
 	}

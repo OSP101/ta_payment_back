@@ -152,6 +152,13 @@ func (s *WorkloadService) ScheduleLockedReason(ctx context.Context, userID, term
 }
 
 func scheduleLockedReason(ctx context.Context, q querier, userID, termID uuid.UUID) (string, error) {
+	var progressed bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ta_timetable_progress WHERE ta_id=$1 AND term_id=$2) OR EXISTS(SELECT 1 FROM work_logs w JOIN ta_request_assignments a ON a.id=w.assignment_id JOIN ta_requests r ON r.id=a.request_id JOIN teaching_courses tc ON tc.id=r.teaching_course_id WHERE a.ta_id=$1 AND tc.term_id=$2 AND (w.status<>'draft' OR w.submitted_at IS NOT NULL OR w.approved_at IS NOT NULL))`, userID, termID).Scan(&progressed); err != nil {
+		return "", err
+	}
+	if progressed {
+		return scheduleProgressReason, nil
+	}
 	var n int
 	if err := q.QueryRow(ctx, `
 		SELECT COUNT(*)
@@ -182,7 +189,7 @@ func ownScheduleLockedReason(ctx context.Context, q querier, userID, termID uuid
 		return "", err
 	}
 	if issued {
-		return "ออกใบแต่งตั้งแล้ว หากต้องการแก้ไขตารางเรียนหรือคำขอ TA กรุณาติดต่อเจ้าหน้าที่", nil
+		return scheduleRequestRequired, nil
 	}
 	return "", nil
 }
@@ -542,14 +549,7 @@ func (s *WorkloadService) replaceClasses(ctx context.Context, actor, userID, ter
 		return err
 	}
 	defer tx.Rollback(ctx)
-	// Serialise saves of one TA's term timetable so the before-image recorded
-	// below is exactly what this save replaced.
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 7))`,
-		"ta_class_schedules/"+userID.String()+"/"+termID.String()); err != nil {
-		return err
-	}
-	// Serialize the appointment check with order generation as well as saves.
-	if err := lockTermRequests(ctx, tx, termID); err != nil {
+	if err := lockScheduleChange(ctx, tx, userID, termID); err != nil {
 		return err
 	}
 	if actor == userID {
@@ -557,6 +557,13 @@ func (s *WorkloadService) replaceClasses(ctx context.Context, actor, userID, ter
 			return err
 		} else if reason != "" {
 			return Conflict(reason)
+		}
+	}
+	if actor != userID {
+		if issued, err := termAppointmentIssued(ctx, tx, userID, termID); err != nil {
+			return err
+		} else if issued {
+			return Conflict(scheduleRequestRequired)
 		}
 	}
 	before, err := classScheduleSnapshot(ctx, tx, userID, termID)

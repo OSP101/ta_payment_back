@@ -878,12 +878,12 @@ func assertRequestMutable(ctx context.Context, tx pgx.Tx, reqID, actor uuid.UUID
  tas AS (SELECT ta_id FROM ta_request_assignments WHERE request_id=$1)
  SELECT EXISTS(SELECT 1 FROM work_logs wl JOIN ta_request_assignments a ON a.id=wl.assignment_id WHERE a.request_id=$1)
  OR (EXISTS(SELECT 1 FROM appointment_order_items i, r WHERE i.teaching_course_id=r.teaching_course_id AND i.ta_id IN (SELECT ta_id FROM tas)) AND NOT EXISTS(SELECT 1 FROM user_roles WHERE user_id=$2 AND role IN ('staff','admin')))
- OR EXISTS(SELECT 1 FROM grad_lump_ledger g, r WHERE g.teaching_course_id=r.teaching_course_id AND g.ta_id IN (SELECT ta_id FROM tas))
+ OR EXISTS(SELECT 1 FROM ta_timetable_progress p JOIN teaching_courses tc ON tc.term_id=p.term_id WHERE tc.id IN(SELECT teaching_course_id FROM r) AND p.ta_id IN(SELECT ta_id FROM tas)) OR EXISTS(SELECT 1 FROM grad_lump_ledger g, r WHERE g.teaching_course_id=r.teaching_course_id AND g.ta_id IN (SELECT ta_id FROM tas))
  OR EXISTS(SELECT 1 FROM submission_period_status st, r WHERE st.teaching_course_id=r.teaching_course_id AND st.ta_id IN (SELECT ta_id FROM tas) AND st.status IN ('exported','finance_sent'))`, reqID, actor).Scan(&blocked); err != nil {
 		return err
 	}
 	if blocked {
-		return Conflict("หลังออกใบแต่งตั้ง กรุณาติดต่อเจ้าหน้าที่เพื่อแก้ไขคำขอ TA หากมีบันทึกเวลาหรือเบิกจ่ายแล้ว ให้เจ้าหน้าที่แก้ไขภาระงานในคำขอเดิม")
+		return Conflict("แก้ไขคำขอไม่ได้ หากออกใบแต่งตั้งแล้วให้อาจารย์ติดต่อเจ้าหน้าที่ และเมื่อมีการส่งเวลาแล้วจะไม่สามารถแก้ไขหรือยกเลิกข้อมูลได้")
 	}
 	return nil
 }
@@ -988,6 +988,13 @@ func (s *TARequestService) cancel(ctx context.Context, actor uuid.UUID, privileg
 			"ยกเลิกไม่ได้ เพราะมีการบันทึกเวลาทำงานของ TA ในคำขอนี้แล้ว กรุณาติดต่อเจ้าหน้าที่เพื่อดำเนินการ")
 	}
 
+	var progressed bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ta_timetable_progress p JOIN teaching_courses tc ON tc.term_id=p.term_id JOIN ta_requests r ON r.teaching_course_id=tc.id JOIN ta_request_assignments a ON a.request_id=r.id AND a.ta_id=p.ta_id WHERE r.id=$1)`, reqID).Scan(&progressed); err != nil {
+		return err
+	}
+	if progressed {
+		return Conflict(scheduleProgressReason)
+	}
 	// Graduate-special TAs never log hours, so the work_logs test above always
 	// passes for them. Anything already issued on paper — an appointment order
 	// naming the TA, a frozen lump, or an exported/finance month of the course
@@ -1200,6 +1207,15 @@ func (s *TARequestService) UpdateAssignmentWorkload(ctx context.Context, actor, 
 			return errors.New("ไม่พบ assignment นี้")
 		}
 		return err
+	}
+	var term uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT tc.term_id FROM ta_requests r JOIN teaching_courses tc ON tc.id=r.teaching_course_id WHERE r.id=$1`, reqID).Scan(&term); err != nil {
+		return err
+	}
+	if why, err := scheduleLockedReason(ctx, tx, taID, term); err != nil {
+		return err
+	} else if why != "" {
+		return Conflict(why)
 	}
 	var exported bool
 	if err := tx.QueryRow(ctx, `SELECT
@@ -1966,7 +1982,7 @@ func (s *TARequestService) checkTADocs(ctx context.Context, q querier, taID uuid
 func (s *TARequestService) checkTASchedule(ctx context.Context, q querier, taID, termID uuid.UUID, name string) error {
 	var hasSchedule bool
 	if err := q.QueryRow(ctx,
-		`SELECT NOT (`+requiresClassScheduleSQL("$1")+`) OR EXISTS (SELECT 1 FROM ta_class_schedules WHERE user_id = $1 AND term_id = $2)`,
+		`SELECT NOT (`+requiresClassScheduleSQL("$1")+`) OR ta_has_class_schedule($1,$2)`,
 		taID, termID).Scan(&hasSchedule); err != nil {
 		return err
 	}
@@ -2145,9 +2161,7 @@ func (s *TARequestService) Candidates(ctx context.Context, tcID uuid.UUID, filte
 		         WHERE a.ta_id = u.id AND r.teaching_course_id = $1
 		           AND r.status IN ('submitted', 'approved')
 		           AND a.state <> 'dropped'),
-		       NOT (`+requiresClassScheduleSQL("u.id")+`) OR EXISTS (
-		         SELECT 1 FROM ta_class_schedules cs
-		         WHERE cs.user_id = u.id AND cs.term_id = $2)
+		       NOT (`+requiresClassScheduleSQL("u.id")+`) OR ta_has_class_schedule(u.id,$2)
 		FROM matching_users u
 		ORDER BY u.first_name, u.last_name, u.id`, tcID, termID, search, pattern, f.IDs, f.Limit, f.Offset)
 	if err != nil {
@@ -2607,11 +2621,11 @@ const requestSummarySelect = `
 	           JOIN ta_request_assignments a ON a.id = wl.assignment_id
 	           WHERE a.request_id = r.id)
  AND NOT EXISTS (SELECT 1 FROM appointment_order_items i JOIN ta_request_assignments a ON a.ta_id=i.ta_id WHERE a.request_id=r.id AND i.teaching_course_id=r.teaching_course_id)
- AND NOT EXISTS (SELECT 1 FROM grad_lump_ledger g JOIN ta_request_assignments a ON a.ta_id=g.ta_id WHERE a.request_id=r.id AND g.teaching_course_id=r.teaching_course_id)
+ AND NOT EXISTS (SELECT 1 FROM ta_timetable_progress p JOIN ta_request_assignments a ON a.ta_id=p.ta_id JOIN teaching_courses tc2 ON tc2.term_id=p.term_id WHERE a.request_id=r.id AND tc2.id=r.teaching_course_id) AND NOT EXISTS (SELECT 1 FROM grad_lump_ledger g JOIN ta_request_assignments a ON a.ta_id=g.ta_id WHERE a.request_id=r.id AND g.teaching_course_id=r.teaching_course_id)
  AND NOT EXISTS (SELECT 1 FROM submission_period_status st JOIN ta_request_assignments a ON a.ta_id=st.ta_id WHERE a.request_id=r.id AND st.teaching_course_id=r.teaching_course_id AND st.status IN ('exported','finance_sent')),
  r.status::text IN ('submitted','approved')
  AND NOT EXISTS (SELECT 1 FROM work_logs wl JOIN ta_request_assignments a ON a.id=wl.assignment_id WHERE a.request_id=r.id)
- AND NOT EXISTS (SELECT 1 FROM grad_lump_ledger g JOIN ta_request_assignments a ON a.ta_id=g.ta_id WHERE a.request_id=r.id AND g.teaching_course_id=r.teaching_course_id)
+ AND NOT EXISTS (SELECT 1 FROM ta_timetable_progress p JOIN ta_request_assignments a ON a.ta_id=p.ta_id JOIN teaching_courses tc2 ON tc2.term_id=p.term_id WHERE a.request_id=r.id AND tc2.id=r.teaching_course_id) AND NOT EXISTS (SELECT 1 FROM grad_lump_ledger g JOIN ta_request_assignments a ON a.ta_id=g.ta_id WHERE a.request_id=r.id AND g.teaching_course_id=r.teaching_course_id)
  AND NOT EXISTS (SELECT 1 FROM submission_period_status st JOIN ta_request_assignments a ON a.ta_id=st.ta_id WHERE a.request_id=r.id AND st.teaching_course_id=r.teaching_course_id AND st.status IN ('exported','finance_sent')),
  EXISTS (SELECT 1 FROM appointment_order_items i JOIN ta_request_assignments a ON a.ta_id=i.ta_id WHERE a.request_id=r.id AND i.teaching_course_id=r.teaching_course_id),
 	       COALESCE((SELECT sb.first_name || ' ' || sb.last_name FROM users sb WHERE sb.id = r.submitted_by), ''),
@@ -2736,11 +2750,11 @@ func (s *TARequestService) Detail(ctx context.Context, reqID uuid.UUID) (*TARequ
 		           JOIN ta_request_assignments a ON a.id = wl.assignment_id
 		           WHERE a.request_id = r.id)
  AND NOT EXISTS (SELECT 1 FROM appointment_order_items i JOIN ta_request_assignments a ON a.ta_id=i.ta_id WHERE a.request_id=r.id AND i.teaching_course_id=r.teaching_course_id)
- AND NOT EXISTS (SELECT 1 FROM grad_lump_ledger g JOIN ta_request_assignments a ON a.ta_id=g.ta_id WHERE a.request_id=r.id AND g.teaching_course_id=r.teaching_course_id)
+ AND NOT EXISTS (SELECT 1 FROM ta_timetable_progress p JOIN ta_request_assignments a ON a.ta_id=p.ta_id JOIN teaching_courses tc2 ON tc2.term_id=p.term_id WHERE a.request_id=r.id AND tc2.id=r.teaching_course_id) AND NOT EXISTS (SELECT 1 FROM grad_lump_ledger g JOIN ta_request_assignments a ON a.ta_id=g.ta_id WHERE a.request_id=r.id AND g.teaching_course_id=r.teaching_course_id)
  AND NOT EXISTS (SELECT 1 FROM submission_period_status st JOIN ta_request_assignments a ON a.ta_id=st.ta_id WHERE a.request_id=r.id AND st.teaching_course_id=r.teaching_course_id AND st.status IN ('exported','finance_sent')),
  r.status::text IN ('submitted','approved')
  AND NOT EXISTS (SELECT 1 FROM work_logs wl JOIN ta_request_assignments a ON a.id=wl.assignment_id WHERE a.request_id=r.id)
- AND NOT EXISTS (SELECT 1 FROM grad_lump_ledger g JOIN ta_request_assignments a ON a.ta_id=g.ta_id WHERE a.request_id=r.id AND g.teaching_course_id=r.teaching_course_id)
+ AND NOT EXISTS (SELECT 1 FROM ta_timetable_progress p JOIN ta_request_assignments a ON a.ta_id=p.ta_id JOIN teaching_courses tc2 ON tc2.term_id=p.term_id WHERE a.request_id=r.id AND tc2.id=r.teaching_course_id) AND NOT EXISTS (SELECT 1 FROM grad_lump_ledger g JOIN ta_request_assignments a ON a.ta_id=g.ta_id WHERE a.request_id=r.id AND g.teaching_course_id=r.teaching_course_id)
  AND NOT EXISTS (SELECT 1 FROM submission_period_status st JOIN ta_request_assignments a ON a.ta_id=st.ta_id WHERE a.request_id=r.id AND st.teaching_course_id=r.teaching_course_id AND st.status IN ('exported','finance_sent')),
  EXISTS (SELECT 1 FROM appointment_order_items i JOIN ta_request_assignments a ON a.ta_id=i.ta_id WHERE a.request_id=r.id AND i.teaching_course_id=r.teaching_course_id),
 		       COALESCE((SELECT sb.first_name || ' ' || sb.last_name FROM users sb WHERE sb.id = r.submitted_by), ''),
@@ -2802,7 +2816,7 @@ func (s *TARequestService) Detail(ctx context.Context, reqID uuid.UUID) (*TARequ
 		       +COALESCE(w.check_work_hrs,0)+COALESCE(w.attendance_hrs,0)+COALESCE(w.ug_other_hrs,0)+COALESCE(w.lab_hrs,0)
 		       +COALESCE(w.lab_other_hrs,0),
 		       COALESCE(p.status::text, 'pending'),
-		       NOT (`+requiresClassScheduleSQL("a.ta_id")+`) OR EXISTS (SELECT 1 FROM ta_class_schedules cs WHERE cs.user_id = a.ta_id AND cs.term_id = $2),
+		       NOT (`+requiresClassScheduleSQL("a.ta_id")+`) OR ta_has_class_schedule(a.ta_id,$2),
 		       a.section_id, a.state::text, a.state_reason, to_jsonb(w)
 		FROM ta_request_assignments a
 		JOIN sections sec ON sec.id = a.section_id

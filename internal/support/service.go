@@ -413,6 +413,15 @@ func (s *Service) Update(ctx context.Context, user, ticket uuid.UUID, status str
 	if err = tx.QueryRow(ctx, `SELECT status,assignee_id FROM support_tickets WHERE id=$1 FOR UPDATE`, ticket).Scan(&previous, &owner); err != nil {
 		return err
 	}
+	if status == "resolved" || status == "closed" {
+		var pending bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ta_schedule_change_requests WHERE ticket_id=$1 AND status='pending')`, ticket).Scan(&pending); err != nil {
+			return err
+		}
+		if pending {
+			return ErrConflict
+		}
+	}
 	if claim && owner != nil && *owner != user {
 		return ErrConflict
 	}

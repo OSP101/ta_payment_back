@@ -724,6 +724,12 @@ func (s *TARequestService) ReevaluateForTA(ctx context.Context, taID, termID uui
 // request after their timetable changed. When that leaves nobody on the request
 // able to work, the request is rejected — the verdict it would have had if the
 // whole timetable had been there when it was first decided.
+type timetableRecheckOutcome struct {
+	notices    map[uuid.UUID][]string
+	rejected   bool
+	reinstated bool
+}
+
 func (s *TARequestService) recheckApproved(ctx context.Context, reqID, taID uuid.UUID) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -733,36 +739,58 @@ func (s *TARequestService) recheckApproved(ctx context.Context, reqID, taID uuid
 	if err := lockRequestTerm(ctx, tx, reqID); err != nil {
 		return err
 	}
-
+	out, err := s.recheckApprovedTx(ctx, tx, reqID, taID)
+	if err != nil {
+		return err
+	}
+	if len(out.notices) == 0 {
+		return nil
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.notifyTimetableRecheck(ctx, reqID, out)
+	return nil
+}
+func (s *TARequestService) notifyTimetableRecheck(ctx context.Context, reqID uuid.UUID, out timetableRecheckOutcome) {
+	s.notifyClashOutcome(ctx, reqID, out.notices)
+	if out.rejected {
+		s.notifyDecision(ctx, reqID, "rejected", clashRejectReason)
+	}
+	if out.reinstated {
+		s.notifyDecision(ctx, reqID, "approved", "")
+	}
+}
+func (s *TARequestService) recheckApprovedTx(ctx context.Context, tx pgx.Tx, reqID, taID uuid.UUID) (out timetableRecheckOutcome, err error) {
 	var status, rejectReason string
 	var decidedByNull bool
 	if err := tx.QueryRow(ctx,
 		`SELECT status::text, COALESCE(reject_reason, ''), decided_by IS NULL
 		   FROM ta_requests WHERE id = $1 FOR UPDATE`, reqID).Scan(&status, &rejectReason, &decidedByNull); err != nil {
-		return err
+		return out, err
 	}
 	clashRejected := status == "rejected" && decidedByNull && isClashRejectReason(rejectReason)
 	if status != "approved" && !clashRejected {
-		return nil
+		return out, nil
 	}
 	// Appointment history does not freeze the current workload. Staff timetable
 	// corrections must trim and restore sessions using the same rules as approval.
 	if err := snapshotRequestCalculation(ctx, tx, reqID, uuid.Nil, "before_timetable_recheck"); err != nil {
-		return err
+		return out, err
 	}
 	notices, err := s.applyClashOutcomeFor(ctx, tx, reqID, taID, true)
 	if err != nil {
-		return err
+		return out, err
 	}
 	if len(notices) == 0 {
-		return nil
+		return out, nil
 	}
 
 	var surviving int
 	if err := tx.QueryRow(ctx,
 		`SELECT COUNT(*) FROM ta_request_assignments WHERE request_id = $1 AND state <> 'dropped'`,
 		reqID).Scan(&surviving); err != nil {
-		return err
+		return out, err
 	}
 	reason := clashRejectReason
 	rejected := surviving == 0 && status == "approved"
@@ -773,7 +801,7 @@ func (s *TARequestService) recheckApproved(ctx context.Context, reqID, taID uuid
 			  status = 'approved', decided_at = NOW(), decided_by = NULL,
 			  reject_reason = NULL, updated_at = clock_timestamp()
 			WHERE id = $1`, reqID); err != nil {
-			return err
+			return out, err
 		}
 	}
 	if rejected {
@@ -782,24 +810,13 @@ func (s *TARequestService) recheckApproved(ctx context.Context, reqID, taID uuid
 			  status = 'rejected', decided_at = NOW(), decided_by = NULL,
 			  reject_reason = $1, updated_at = clock_timestamp()
 			WHERE id = $2`, reason, reqID); err != nil {
-			return err
+			return out, err
 		}
 	}
 	if err := snapshotRequestCalculation(ctx, tx, reqID, uuid.Nil, "timetable_rechecked"); err != nil {
-		return err
+		return out, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-
-	s.notifyClashOutcome(ctx, reqID, notices)
-	if rejected {
-		s.notifyDecision(ctx, reqID, "rejected", reason)
-	}
-	if reinstated {
-		s.notifyDecision(ctx, reqID, "approved", "")
-	}
-	return nil
+	return timetableRecheckOutcome{notices: notices, rejected: rejected, reinstated: reinstated}, nil
 }
 
 // clashRejectReason is the reject_reason written when the TA's own timetable

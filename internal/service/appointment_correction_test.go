@@ -1,6 +1,8 @@
 package service
 
 import (
+	"github.com/google/uuid"
+	"strings"
 	"ta-payment-back/internal/audit"
 	"testing"
 )
@@ -24,9 +26,7 @@ func TestAppointmentCorrection_StaffScheduleRestoresHoursAndHistory(t *testing.T
 	if reason, err := svc.OwnScheduleLockedReason(f.ctx, f.TAID, f.TermID); err != nil || reason == "" {
 		t.Fatalf("missing self-service notice: %q %v", reason, err)
 	}
-	if err := svc.ReplaceClassesForTA(f.ctx, f.StaffID, f.TAID, f.TermID, blocks); err != nil {
-		t.Fatal(err)
-	}
+	reviewTimetableCorrection(t, f, svc, blocks)
 	if state, reason := f.assignmentState(res.ID); state != "active" {
 		t.Fatalf("state=%s reason=%v", state, reason)
 	}
@@ -38,15 +38,14 @@ func TestAppointmentCorrection_StaffScheduleRestoresHoursAndHistory(t *testing.T
 		t.Fatalf("order history changed: %d %v", n, err)
 	}
 	// A later staff correction must also trim again, then reset must restore.
-	if err := svc.ReplaceClassesForTA(f.ctx, f.StaffID, f.TAID, f.TermID, []ClassBlock{{CourseCode: "OWN101", DayOfWeek: 1, StartTime: "09:00", EndTime: "12:00"}}); err != nil {
-		t.Fatal(err)
-	}
+	reviewTimetableCorrection(t, f, svc, []ClassBlock{{CourseCode: "OWN101", DayOfWeek: 1, StartTime: "09:00", EndTime: "12:00"}})
 	if state, _ := f.assignmentState(res.ID); state != "trimmed" {
 		t.Fatalf("new clash state=%s", state)
 	}
-	if err := svc.ResetTAData(f.ctx, f.StaffID, f.TAID, ResetTADataInput{Schedule: true, TermID: f.TermID, Reason: "correct timetable"}); err != nil {
-		t.Fatal(err)
+	if err := svc.ResetTAData(f.ctx, f.StaffID, f.TAID, ResetTADataInput{Schedule: true, TermID: f.TermID, Reason: "reset"}); err == nil {
+		t.Fatal("reset bypassed request")
 	}
+	reviewTimetableCorrection(t, f, svc, nil)
 	if state, _ := f.assignmentState(res.ID); state != "active" {
 		t.Fatalf("reset left stale state=%s", state)
 	}
@@ -81,9 +80,7 @@ func TestAppointmentCorrection_PartialFixRestoresAvailableKind(t *testing.T) {
 	}
 	f.addAppointmentOrder()
 	svc := &WorkloadService{pool: f.Pool, aud: audit.New(f.Pool), requests: f.Req}
-	if err := svc.ReplaceClassesForTA(f.ctx, f.StaffID, f.TAID, f.TermID, []ClassBlock{{CourseCode: "OWN101", DayOfWeek: 1, StartTime: "09:00", EndTime: "12:00"}}); err != nil {
-		t.Fatal(err)
-	}
+	reviewTimetableCorrection(t, f, svc, []ClassBlock{{CourseCode: "OWN101", DayOfWeek: 1, StartTime: "09:00", EndTime: "12:00"}})
 	var lec, lab float64
 	if err := f.Pool.QueryRow(f.ctx, `SELECT w.attendance_hrs,w.lab_hrs FROM ta_workload_forms w JOIN ta_request_assignments a ON a.id=w.assignment_id WHERE a.request_id=$1`, res.ID).Scan(&lec, &lab); err != nil {
 		t.Fatal(err)
@@ -101,5 +98,32 @@ func TestAppointmentCorrection_ExportedWorkloadRemainsLocked(t *testing.T) {
 	svc := &TARequestService{pool: f.Pool, aud: audit.New(f.Pool)}
 	if err := svc.UpdateAssignmentWorkload(f.ctx, f.StaffID, f.AssignmentID, WorkloadInput{CheckWorkHrs: 1}); err == nil {
 		t.Fatal("exported workload changed")
+	}
+}
+
+func reviewTimetableCorrection(t *testing.T, f *requestFixture, s *WorkloadService, desired []ClassBlock) {
+	t.Helper()
+	f.exec(`INSERT INTO support_agents(user_id,granted_by) VALUES($1,$1) ON CONFLICT DO NOTHING`, f.StaffID)
+	current, err := s.ListClasses(f.ctx, f.TAID, f.TermID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := ScheduleChangeInput{ClientID: uuid.New(), TermID: f.TermID, CourseCode: "OWN101", Action: "delete", Reason: "correct REG timetable"}
+	if desired != nil {
+		in.Action = "edit"
+		for i, b := range desired {
+			old := current[i]
+			old.DayOfWeek = b.DayOfWeek
+			old.StartTime = b.StartTime
+			old.EndTime = b.EndTime
+			in.Proposed = append(in.Proposed, old)
+		}
+	}
+	r, _, err := s.CreateScheduleChange(f.ctx, f.TAID, in, changeEvidence(), strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DecideScheduleChange(f.ctx, f.StaffID, r.TicketID, "approved", ""); err != nil {
+		t.Fatal(err)
 	}
 }
