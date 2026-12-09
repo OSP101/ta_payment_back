@@ -103,8 +103,15 @@ func (s *TARequestService) addSections(ctx context.Context, actor uuid.UUID, pri
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM appointment_order_items WHERE teaching_course_id=$1 AND ta_id=$2)`, courseID, in.TAID).Scan(&issued); err != nil {
 		return nil, err
 	}
-	if issued {
-		return nil, Conflict("เพิ่ม section ไม่ได้ เพราะออกใบแต่งตั้งให้ TA คนนี้แล้ว")
+	if issued && !privileged {
+		return nil, Conflict("ออกใบแต่งตั้งแล้ว กรุณาติดต่อเจ้าหน้าที่เพื่อแก้ไขหรือเพิ่มคำขอ TA")
+	}
+	var exported bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM submission_period_status WHERE teaching_course_id=$1 AND ta_id=$2 AND status IN ('exported','finance_sent'))`, courseID, in.TAID).Scan(&exported); err != nil {
+		return nil, err
+	}
+	if exported {
+		return nil, Conflict("ส่งออกเอกสารเบิกจ่ายของ TA คนนี้แล้ว ไม่สามารถเพิ่ม section ได้")
 	}
 	var termID uuid.UUID
 	if err := tx.QueryRow(ctx, `SELECT term_id FROM teaching_courses WHERE id = $1`, courseID).Scan(&termID); err != nil {

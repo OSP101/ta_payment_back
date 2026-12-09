@@ -56,7 +56,7 @@ func TestEditRequest_ReplacesAtomicallyAndPrefillsWorkload(t *testing.T) {
 	}
 }
 
-func TestEditRequest_IssuedPersonLockedOtherPersonEditable(t *testing.T) {
+func TestEditRequest_IssuedPersonRequiresStaff(t *testing.T) {
 	f := newRequestFixture(t, fixtureOpts{})
 	f.addClassFor(f.TAID)
 	first, err := f.Req.Create(f.ctx, f.LecturerID, f.createInput())
@@ -73,8 +73,8 @@ func TestEditRequest_IssuedPersonLockedOtherPersonEditable(t *testing.T) {
 	if err := f.Req.Cancel(f.ctx, f.LecturerID, first.ID); err == nil {
 		t.Fatal("issued TA cancelled")
 	}
-	if err := f.Req.UpdateAssignmentWorkload(f.ctx, f.StaffID, f.assignmentID(first.ID), WorkloadInput{CheckWorkHrs: 1}); err == nil {
-		t.Fatal("issued workload edited")
+	if err := f.Req.UpdateAssignmentWorkload(f.ctx, f.StaffID, f.assignmentID(first.ID), WorkloadInput{CheckWorkHrs: 1}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := f.Req.AddSections(f.ctx, f.LecturerID, first.ID, AddSectionsInput{TAID: f.TAID, Sections: []SectionWorkload{{SectionID: f.SectionID}}}); err == nil || !strings.Contains(err.Error(), "ใบแต่งตั้ง") {
 		t.Fatalf("issued TA sections were not locked: %v", err)
@@ -87,6 +87,9 @@ func TestEditRequest_IssuedPersonLockedOtherPersonEditable(t *testing.T) {
 	detail, err := f.Req.Detail(f.ctx, first.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !detail.CanStaffEdit || !detail.AppointmentIssued {
+		t.Fatal("issued row must offer staff correction")
 	}
 	if detail.CanCancel {
 		t.Fatal("issued row offers cancel")

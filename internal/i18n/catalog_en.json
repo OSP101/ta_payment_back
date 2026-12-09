@@ -2155,5 +2155,10 @@
   "วันหยุดนี้ยังไม่มีข้อมูลชดเชย จึงลงเวลาเบิกคาบนี้ไม่ได้": "This holiday has no make-up session. These class hours cannot be claimed.",
   "ตรวจสอบข้อมูลกับอาจารย์และรอซิงก์ข้อมูล TDBM ก่อนลงเวลา": "Check the details with the lecturer and wait for TDBM to sync before logging these hours.",
   "ข้อมูลวันชดเชยเปลี่ยนแล้ว กรุณาโหลดข้อมูลใหม่และตรวจสอบวันที่กับเวลาก่อนบันทึก": "The make-up session changed. Reload and check the date and times before saving.",
-  "โหลดข้อมูลวันหยุดและชดเชยไม่สำเร็จ กรุณารีเฟรชแล้วลองใหม่": "Could not load holidays and make-up sessions. Refresh and try again."
+  "โหลดข้อมูลวันหยุดและชดเชยไม่สำเร็จ กรุณารีเฟรชแล้วลองใหม่": "Could not load holidays and make-up sessions. Refresh and try again.",
+ "ออกใบแต่งตั้งแล้ว หากต้องการแก้ไขตารางเรียนหรือคำขอ TA กรุณาติดต่อเจ้าหน้าที่": "An appointment order has been issued. Contact staff to correct your class schedule or TA request.",
+ "ออกใบแต่งตั้งแล้ว กรุณาติดต่อเจ้าหน้าที่เพื่อแก้ไขหรือเพิ่มคำขอ TA": "An appointment order has been issued. Contact staff to correct or extend the TA request.",
+ "ส่งออกเอกสารเบิกจ่ายของ TA คนนี้แล้ว ไม่สามารถแก้ไขภาระงานได้": "Payout documents for this TA have been exported. The workload cannot be changed.",
+ "ส่งออกเอกสารเบิกจ่ายของ TA คนนี้แล้ว ไม่สามารถเพิ่ม section ได้": "Payout documents for this TA have been exported. Sections cannot be added.",
+ "หลังออกใบแต่งตั้ง กรุณาติดต่อเจ้าหน้าที่เพื่อแก้ไขคำขอ TA หากมีบันทึกเวลาหรือเบิกจ่ายแล้ว ให้เจ้าหน้าที่แก้ไขภาระงานในคำขอเดิม": "After an appointment order is issued, contact staff to correct the TA request. If work or payout records exist, staff must correct the workload in the original request."
 }

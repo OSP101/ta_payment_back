@@ -2183,7 +2183,7 @@ func (h *WorkloadHandler) ListClasses(c *fiber.Ctx) error {
 	}
 	// The lock ships with the data so the page can render read-only instead of
 	// letting the TA edit for a minute and then fail on save.
-	reason, err := h.Svc.Workload.ScheduleLockedReason(c.Context(), UserID(c), termID)
+	reason, err := h.Svc.Workload.OwnScheduleLockedReason(c.Context(), UserID(c), termID)
 	if err != nil {
 		return err
 	}

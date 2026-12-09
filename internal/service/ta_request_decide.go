@@ -500,6 +500,17 @@ func (s *TARequestService) applyClashOutcomeFor(ctx context.Context, tx pgx.Tx, 
 		// migration 0048 rebuilds (TestMigration0048_MatchesGoWording).
 		var stripped []string
 		if state != "dropped" && a.level == "undergrad" {
+			// Restore a newly available kind even when another kind still clashes.
+			byKind, err := sectionClashByKind(ctx, tx, a.taID, a.secID)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE ta_workload_forms w
+              SET attendance_hrs=CASE WHEN $2 THEN attendance_hrs ELSE GREATEST(attendance_hrs,COALESCE((a.pre_clash->>'attendance_hrs')::numeric,0)) END,
+                  lab_hrs=CASE WHEN $3 THEN lab_hrs ELSE GREATEST(lab_hrs,COALESCE((a.pre_clash->>'lab_hrs')::numeric,0)) END
+              FROM ta_request_assignments a WHERE w.assignment_id=a.id AND a.id=$1`, a.id, byKind.fullyBlocked("lecture"), byKind.fullyBlocked("lab")); err != nil {
+				return nil, err
+			}
 			stripped, err = stripBlockedInClassHours(ctx, tx, a.id, a.taID, a.secID)
 			if err != nil {
 				return nil, err
@@ -734,13 +745,10 @@ func (s *TARequestService) recheckApproved(ctx context.Context, reqID, taID uuid
 	if status != "approved" && !clashRejected {
 		return nil
 	}
-	// A timetable correction must not remove a person already named on an order.
-	var issued bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM appointment_order_items i JOIN ta_requests r ON r.teaching_course_id=i.teaching_course_id WHERE r.id=$1 AND i.ta_id=$2)`, reqID, taID).Scan(&issued); err != nil {
+	// Appointment history does not freeze the current workload. Staff timetable
+	// corrections must trim and restore sessions using the same rules as approval.
+	if err := snapshotRequestCalculation(ctx, tx, reqID, uuid.Nil, "before_timetable_recheck"); err != nil {
 		return err
-	}
-	if issued {
-		return nil
 	}
 	notices, err := s.applyClashOutcomeFor(ctx, tx, reqID, taID, true)
 	if err != nil {
@@ -776,6 +784,9 @@ func (s *TARequestService) recheckApproved(ctx context.Context, reqID, taID uuid
 			WHERE id = $2`, reason, reqID); err != nil {
 			return err
 		}
+	}
+	if err := snapshotRequestCalculation(ctx, tx, reqID, uuid.Nil, "timetable_rechecked"); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err

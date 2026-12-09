@@ -163,6 +163,22 @@ func (s *WorkloadService) ScheduleLockedReason(ctx context.Context, userID, term
 	return "", nil
 }
 
+// OwnScheduleLockedReason adds the appointment gate for TA self-service only.
+// Staff corrections still use ScheduleLockedReason to preserve payout locks.
+func (s *WorkloadService) OwnScheduleLockedReason(ctx context.Context, userID, termID uuid.UUID) (string, error) {
+	if reason, err := s.ScheduleLockedReason(ctx, userID, termID); err != nil || reason != "" {
+		return reason, err
+	}
+	var issued bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM appointment_order_items i JOIN teaching_courses tc ON tc.id=i.teaching_course_id WHERE i.ta_id=$1 AND tc.term_id=$2)`, userID, termID).Scan(&issued); err != nil {
+		return "", err
+	}
+	if issued {
+		return "ออกใบแต่งตั้งแล้ว หากต้องการแก้ไขตารางเรียนหรือคำขอ TA กรุณาติดต่อเจ้าหน้าที่", nil
+	}
+	return "", nil
+}
+
 // oldClassRow is one row of the timetable a save is about to replace, with the
 // metadata the save must carry forward (see migration 0132).
 type oldClassRow struct {
@@ -523,6 +539,17 @@ func (s *WorkloadService) replaceClasses(ctx context.Context, actor, userID, ter
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 7))`,
 		"ta_class_schedules/"+userID.String()+"/"+termID.String()); err != nil {
 		return err
+	}
+	// Serialize the appointment check with order generation as well as saves.
+	if err := lockTermRequests(ctx, tx, termID); err != nil {
+		return err
+	}
+	if actor == userID {
+		if reason, err := s.OwnScheduleLockedReason(ctx, userID, termID); err != nil {
+			return err
+		} else if reason != "" {
+			return Conflict(reason)
+		}
 	}
 	before, err := classScheduleSnapshot(ctx, tx, userID, termID)
 	if err != nil {

@@ -181,7 +181,7 @@ func TestEditOnBehalf_PreservesLecturerAndRecordsOfficer(t *testing.T) {
 	}
 }
 
-func TestEditOnBehalf_IssuedRequestRemainsLocked(t *testing.T) {
+func TestEditOnBehalf_IssuedRequestAllowsStaffCorrection(t *testing.T) {
 	f := newRequestFixture(t, fixtureOpts{})
 	f.addClassFor(f.TAID)
 	old, err := f.Req.Create(f.ctx, f.LecturerID, f.createInput())
@@ -194,13 +194,14 @@ func TestEditOnBehalf_IssuedRequestRemainsLocked(t *testing.T) {
 	}
 	f.exec(`INSERT INTO appointment_orders(id,term_id,round_no,order_no,order_date,effective_date,ta_count) VALUES($1,$2,1,'1','today','today',1)`, old.ID, f.TermID)
 	f.exec(`INSERT INTO appointment_order_items(id,appointment_order_id,teaching_course_id,ta_id) VALUES(gen_random_uuid(),$1,$2,$3)`, old.ID, f.CourseID, f.TAID)
-	if _, err := f.Req.EditOnBehalf(f.ctx, f.StaffID, old.ID, *in); err == nil {
-		t.Fatal("officer edited issued request")
+	edited, err := f.Req.EditOnBehalf(f.ctx, f.StaffID, old.ID, *in)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := f.Req.CancelOnBehalf(f.ctx, f.StaffID, old.ID); err == nil {
+	if err := f.Req.CancelOnBehalf(f.ctx, f.StaffID, edited.ID); err == nil {
 		t.Fatal("officer cancelled issued request")
 	}
-	if f.status(old.ID) != "approved" {
-		t.Fatal("issued request changed")
+	if f.status(old.ID) != "cancelled" || f.status(edited.ID) != "approved" {
+		t.Fatal("staff correction did not preserve replacement history")
 	}
 }

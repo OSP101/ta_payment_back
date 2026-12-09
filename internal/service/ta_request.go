@@ -551,7 +551,7 @@ func (s *TARequestService) createOrEdit(ctx context.Context, actor, lecturerID u
 		if !cancellableStatuses[status] {
 			return nil, Conflict("คำขอนี้ไม่อยู่ในสถานะที่แก้ไขได้")
 		}
-		if err := assertRequestMutable(ctx, tx, editID); err != nil {
+		if err := assertRequestMutable(ctx, tx, editID, actor); err != nil {
 			return nil, err
 		}
 		if err := snapshotRequestCalculation(ctx, tx, editID, actor, "before_request_edit"); err != nil {
@@ -871,19 +871,19 @@ func lockRequestTerm(ctx context.Context, tx pgx.Tx, reqID uuid.UUID) error {
 }
 
 // assertRequestMutable is used inside the transaction holding the request lock.
-func assertRequestMutable(ctx context.Context, tx pgx.Tx, reqID uuid.UUID) error {
+func assertRequestMutable(ctx context.Context, tx pgx.Tx, reqID, actor uuid.UUID) error {
 	var blocked bool
 	if err := tx.QueryRow(ctx, `
  WITH r AS (SELECT teaching_course_id FROM ta_requests WHERE id=$1),
  tas AS (SELECT ta_id FROM ta_request_assignments WHERE request_id=$1)
  SELECT EXISTS(SELECT 1 FROM work_logs wl JOIN ta_request_assignments a ON a.id=wl.assignment_id WHERE a.request_id=$1)
- OR EXISTS(SELECT 1 FROM appointment_order_items i, r WHERE i.teaching_course_id=r.teaching_course_id AND i.ta_id IN (SELECT ta_id FROM tas))
+ OR (EXISTS(SELECT 1 FROM appointment_order_items i, r WHERE i.teaching_course_id=r.teaching_course_id AND i.ta_id IN (SELECT ta_id FROM tas)) AND NOT EXISTS(SELECT 1 FROM user_roles WHERE user_id=$2 AND role IN ('staff','admin')))
  OR EXISTS(SELECT 1 FROM grad_lump_ledger g, r WHERE g.teaching_course_id=r.teaching_course_id AND g.ta_id IN (SELECT ta_id FROM tas))
- OR EXISTS(SELECT 1 FROM submission_period_status st, r WHERE st.teaching_course_id=r.teaching_course_id AND st.ta_id IN (SELECT ta_id FROM tas) AND st.status IN ('exported','finance_sent'))`, reqID).Scan(&blocked); err != nil {
+ OR EXISTS(SELECT 1 FROM submission_period_status st, r WHERE st.teaching_course_id=r.teaching_course_id AND st.ta_id IN (SELECT ta_id FROM tas) AND st.status IN ('exported','finance_sent'))`, reqID, actor).Scan(&blocked); err != nil {
 		return err
 	}
 	if blocked {
-		return Conflict("แก้ไขไม่ได้ เพราะออกใบแต่งตั้ง มีการลงเวลาทำงาน หรือส่งออกเอกสารเบิกจ่ายของ TA คนนี้แล้ว")
+		return Conflict("หลังออกใบแต่งตั้ง กรุณาติดต่อเจ้าหน้าที่เพื่อแก้ไขคำขอ TA หากมีบันทึกเวลาหรือเบิกจ่ายแล้ว ให้เจ้าหน้าที่แก้ไขภาระงานในคำขอเดิม")
 	}
 	return nil
 }
@@ -1201,12 +1201,14 @@ func (s *TARequestService) UpdateAssignmentWorkload(ctx context.Context, actor, 
 		}
 		return err
 	}
-	var issued bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM appointment_order_items i JOIN ta_requests r ON r.teaching_course_id=i.teaching_course_id WHERE r.id=$1 AND i.ta_id=$2)`, reqID, taID).Scan(&issued); err != nil {
+	var exported bool
+	if err := tx.QueryRow(ctx, `SELECT
+      EXISTS(SELECT 1 FROM submission_period_status st JOIN ta_requests r ON r.teaching_course_id=st.teaching_course_id WHERE r.id=$1 AND st.ta_id=$2 AND st.status IN ('exported','finance_sent'))
+      OR EXISTS(SELECT 1 FROM grad_lump_ledger g JOIN ta_requests r ON r.teaching_course_id=g.teaching_course_id WHERE r.id=$1 AND g.ta_id=$2)`, reqID, taID).Scan(&exported); err != nil {
 		return err
 	}
-	if issued {
-		return Conflict("แก้ไขไม่ได้ เพราะออกใบแต่งตั้งให้ TA คนนี้แล้ว")
+	if exported {
+		return Conflict("ส่งออกเอกสารเบิกจ่ายของ TA คนนี้แล้ว ไม่สามารถแก้ไขภาระงานได้")
 	}
 	if err := snapshotRequestCalculation(ctx, tx, reqID, actor, "before_workload_edit"); err != nil {
 		return err
@@ -1275,6 +1277,10 @@ func (s *TARequestService) UpdateAssignmentWorkload(ctx context.Context, actor, 
 		}
 	}
 
+	// An explicit staff correction becomes the new restoration baseline.
+	if _, err := tx.Exec(ctx, `UPDATE ta_request_assignments SET pre_clash=pre_clash || jsonb_build_object('attendance_hrs',$2::numeric,'lab_hrs',$3::numeric) WHERE id=$1 AND pre_clash IS NOT NULL`, assignmentID, in.AttendanceHrs, in.LabHrs); err != nil {
+		return err
+	}
 	if err := s.aud.LogTx(ctx, tx, audit.Entry{
 		ActorID: &actor, Action: "ta_request.update_workload", Entity: "ta_request_assignment",
 		EntityID: assignmentID.String(), Before: before, After: in,
@@ -2576,6 +2582,9 @@ type TARequestSummary struct {
 	// the button's enabled state can never drift from what Cancel itself
 	// checks (the same reasoning ExportPreview.CanExport already follows).
 	CanCancel bool `json:"can_cancel"`
+	// CanStaffEdit permits replacement only before work or payout records exist.
+	CanStaffEdit      bool `json:"can_staff_edit"`
+	AppointmentIssued bool `json:"appointment_issued"`
 	// SubmittedByName is the officer who filed the request for the lecturer;
 	// empty when the lecturer sent it themselves.
 	SubmittedByName string `json:"submitted_by_name,omitempty"`
@@ -2600,6 +2609,11 @@ const requestSummarySelect = `
  AND NOT EXISTS (SELECT 1 FROM appointment_order_items i JOIN ta_request_assignments a ON a.ta_id=i.ta_id WHERE a.request_id=r.id AND i.teaching_course_id=r.teaching_course_id)
  AND NOT EXISTS (SELECT 1 FROM grad_lump_ledger g JOIN ta_request_assignments a ON a.ta_id=g.ta_id WHERE a.request_id=r.id AND g.teaching_course_id=r.teaching_course_id)
  AND NOT EXISTS (SELECT 1 FROM submission_period_status st JOIN ta_request_assignments a ON a.ta_id=st.ta_id WHERE a.request_id=r.id AND st.teaching_course_id=r.teaching_course_id AND st.status IN ('exported','finance_sent')),
+ r.status::text IN ('submitted','approved')
+ AND NOT EXISTS (SELECT 1 FROM work_logs wl JOIN ta_request_assignments a ON a.id=wl.assignment_id WHERE a.request_id=r.id)
+ AND NOT EXISTS (SELECT 1 FROM grad_lump_ledger g JOIN ta_request_assignments a ON a.ta_id=g.ta_id WHERE a.request_id=r.id AND g.teaching_course_id=r.teaching_course_id)
+ AND NOT EXISTS (SELECT 1 FROM submission_period_status st JOIN ta_request_assignments a ON a.ta_id=st.ta_id WHERE a.request_id=r.id AND st.teaching_course_id=r.teaching_course_id AND st.status IN ('exported','finance_sent')),
+ EXISTS (SELECT 1 FROM appointment_order_items i JOIN ta_request_assignments a ON a.ta_id=i.ta_id WHERE a.request_id=r.id AND i.teaching_course_id=r.teaching_course_id),
 	       COALESCE((SELECT sb.first_name || ' ' || sb.last_name FROM users sb WHERE sb.id = r.submitted_by), ''),
 	       COALESCE((SELECT string_agg(DISTINCT tu.first_name || ' ' || tu.last_name, ', ')
 	                 FROM ta_request_assignments ta JOIN users tu ON tu.id = ta.ta_id
@@ -2616,7 +2630,7 @@ func scanRequestSummaries(rows pgx.Rows) ([]TARequestSummary, error) {
 	for rows.Next() {
 		var t TARequestSummary
 		var checksRaw []byte
-		if err := rows.Scan(&t.ID, &t.Code, &t.NameTH, &t.Status, &t.SubmittedAt, &t.DecidedAt, &t.DecidedBy, &t.RejectReason, &t.TeachingCourseID, &t.LecturerName, &t.TACount, &t.TermID, &t.AcademicYear, &t.Semester, &t.IsLate, &checksRaw, &t.TrimmedCount, &t.DroppedCount, &t.CanCancel, &t.SubmittedByName, &t.TANames, &t.BatchID); err != nil {
+		if err := rows.Scan(&t.ID, &t.Code, &t.NameTH, &t.Status, &t.SubmittedAt, &t.DecidedAt, &t.DecidedBy, &t.RejectReason, &t.TeachingCourseID, &t.LecturerName, &t.TACount, &t.TermID, &t.AcademicYear, &t.Semester, &t.IsLate, &checksRaw, &t.TrimmedCount, &t.DroppedCount, &t.CanCancel, &t.CanStaffEdit, &t.AppointmentIssued, &t.SubmittedByName, &t.TANames, &t.BatchID); err != nil {
 			return nil, err
 		}
 		if len(checksRaw) > 0 {
@@ -2724,6 +2738,11 @@ func (s *TARequestService) Detail(ctx context.Context, reqID uuid.UUID) (*TARequ
  AND NOT EXISTS (SELECT 1 FROM appointment_order_items i JOIN ta_request_assignments a ON a.ta_id=i.ta_id WHERE a.request_id=r.id AND i.teaching_course_id=r.teaching_course_id)
  AND NOT EXISTS (SELECT 1 FROM grad_lump_ledger g JOIN ta_request_assignments a ON a.ta_id=g.ta_id WHERE a.request_id=r.id AND g.teaching_course_id=r.teaching_course_id)
  AND NOT EXISTS (SELECT 1 FROM submission_period_status st JOIN ta_request_assignments a ON a.ta_id=st.ta_id WHERE a.request_id=r.id AND st.teaching_course_id=r.teaching_course_id AND st.status IN ('exported','finance_sent')),
+ r.status::text IN ('submitted','approved')
+ AND NOT EXISTS (SELECT 1 FROM work_logs wl JOIN ta_request_assignments a ON a.id=wl.assignment_id WHERE a.request_id=r.id)
+ AND NOT EXISTS (SELECT 1 FROM grad_lump_ledger g JOIN ta_request_assignments a ON a.ta_id=g.ta_id WHERE a.request_id=r.id AND g.teaching_course_id=r.teaching_course_id)
+ AND NOT EXISTS (SELECT 1 FROM submission_period_status st JOIN ta_request_assignments a ON a.ta_id=st.ta_id WHERE a.request_id=r.id AND st.teaching_course_id=r.teaching_course_id AND st.status IN ('exported','finance_sent')),
+ EXISTS (SELECT 1 FROM appointment_order_items i JOIN ta_request_assignments a ON a.ta_id=i.ta_id WHERE a.request_id=r.id AND i.teaching_course_id=r.teaching_course_id),
 		       COALESCE((SELECT sb.first_name || ' ' || sb.last_name FROM users sb WHERE sb.id = r.submitted_by), ''),
 		       COALESCE((SELECT string_agg(DISTINCT tu.first_name || ' ' || tu.last_name, ', ')
 		                 FROM ta_request_assignments ta JOIN users tu ON tu.id = ta.ta_id
@@ -2738,7 +2757,7 @@ func (s *TARequestService) Detail(ctx context.Context, reqID uuid.UUID) (*TARequ
 		&d.TeachingCourseID, &d.LecturerName, &d.TACount,
 		&d.TermID, &d.AcademicYear, &d.Semester,
 		&checksRaw, &d.ReimburseScope,
-		&d.IsLate, &d.TrimmedCount, &d.DroppedCount, &d.CanCancel, &d.SubmittedByName, &d.TANames, &d.BatchID)
+		&d.IsLate, &d.TrimmedCount, &d.DroppedCount, &d.CanCancel, &d.CanStaffEdit, &d.AppointmentIssued, &d.SubmittedByName, &d.TANames, &d.BatchID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, NotFound("ไม่พบคำขอนี้")

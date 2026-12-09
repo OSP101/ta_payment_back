@@ -145,5 +145,11 @@ func (s *WorkloadService) ResetTAData(ctx context.Context, actor, target uuid.UU
 	if err := s.aud.LogTx(ctx, tx, audit.Entry{ActorID: &actor, Action: "ta_data.reset", Entity: "user", EntityID: target.String(), Note: in.Reason, Before: before, After: in}); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if in.Schedule && s.requests != nil {
+		return s.requests.ReevaluateForTA(ctx, target, in.TermID)
+	}
+	return nil
 }
