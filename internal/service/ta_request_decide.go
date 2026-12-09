@@ -663,8 +663,8 @@ func (s *TARequestService) ReevaluateForTA(ctx context.Context, taID, termID uui
 	var failures []error
 	for _, id := range ids {
 		if err := s.tryFinalize(ctx, id, termID); err != nil {
-			// One stuck request must not block the others, and the TA's
-			// schedule save (the caller) must still succeed.
+			// Continue checking other requests, but report the failure so
+			// the durable queue keeps this timetable pending for retry.
 			failures = append(failures, fmt.Errorf("request %s: %w", id, err))
 		}
 	}
