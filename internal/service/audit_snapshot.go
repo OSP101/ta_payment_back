@@ -179,6 +179,13 @@ func writeAuditedRow(
 	}
 	defer tx.Rollback(ctx)
 
+	// Timetable review takes this lock before work-log rows. Audited edits and
+	// deletes must use the same order before snapshotRow acquires FOR UPDATE.
+	if table == "work_logs" {
+		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(a.ta_id::text||'/'||tc.term_id::text,177)) FROM work_logs w JOIN ta_request_assignments a ON a.id=w.assignment_id JOIN ta_requests r ON r.id=a.request_id JOIN teaching_courses tc ON tc.id=r.teaching_course_id WHERE w.id=$1`, id); err != nil {
+			return err
+		}
+	}
 	before, err := snapshotRow(ctx, tx, table, id)
 	if err != nil {
 		return err

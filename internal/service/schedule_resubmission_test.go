@@ -235,6 +235,7 @@ func TestScheduleResubmission_LegacyPeerProgressPreventsSharedRequestWithdrawal(
 	peer := f.insertUser("ta", "peer")
 	assignment := uuid.New()
 	f.exec(`INSERT INTO ta_request_assignments(id,request_id,section_id,ta_id,level) VALUES($1,$2,$3,$4,'undergrad')`, assignment, r.ID, f.SectionID, peer)
+	f.exec(`INSERT INTO ta_workload_forms(assignment_id,lab_hrs) VALUES($1,2)`, assignment)
 	f.exec(`INSERT INTO work_logs(id,assignment_id,work_date,start_time,end_time,hours,activity,status,submitted_at) VALUES(gen_random_uuid(),$1,CURRENT_DATE,'13:00','14:00',1,'lab','submitted',now())`, assignment)
 	s := &WorkloadService{pool: f.Pool, aud: audit.New(f.Pool), requests: f.Req}
 	if err = s.ResetTAData(f.ctx, f.StaffID, f.TAID, ResetTADataInput{Schedule: true, TermID: f.TermID, Reason: "reset"}); err == nil {

@@ -46,15 +46,16 @@ func (s *AppointmentOrderService) Build(ctx context.Context, actor uuid.UUID, in
 		return nil, "", Invalid("วันที่สั่งหรือวันที่ทำการไม่ถูกต้อง กรุณาเลือกวันที่ใหม่")
 	}
 
-	// recordRound rechecks this snapshot under the same lock as request edits.
-	builtAt := time.Now()
+	// recordRound compares against database timestamps. Use the same clock so
+	// host clock skew cannot look like a concurrent request correction.
+	var builtAt time.Time
 
 	// Load term metadata.
 	var academicYear, semLabel string
 	if err := s.pool.QueryRow(ctx, `
 		SELECT academic_year::text,
-		       CASE semester WHEN 1 THEN 'ภาคต้น' WHEN 2 THEN 'ภาคปลาย' ELSE 'ภาคฤดูร้อน' END
-		FROM academic_terms WHERE id = $1`, in.TermID).Scan(&academicYear, &semLabel); err != nil {
+		       CASE semester WHEN 1 THEN 'ภาคต้น' WHEN 2 THEN 'ภาคปลาย' ELSE 'ภาคฤดูร้อน' END,clock_timestamp()
+		FROM academic_terms WHERE id = $1`, in.TermID).Scan(&academicYear, &semLabel, &builtAt); err != nil {
 		return nil, "", Invalid("ไม่พบภาคเรียนที่ระบุ")
 	}
 

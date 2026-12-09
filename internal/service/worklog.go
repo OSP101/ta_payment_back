@@ -1180,6 +1180,9 @@ func (s *WorkLogService) Generate(ctx context.Context, actor, assignmentID uuid.
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	if err = lockWorklogTimetables(ctx, tx, []uuid.UUID{assignmentID}); err != nil {
+		return nil, err
+	}
 	// wipe existing draft logs for this assignment — except rows in blocked
 	// months, which the TA can no longer touch (and we won't regenerate).
 	if _, err := tx.Exec(ctx,
@@ -3975,7 +3978,15 @@ func (s *WorkLogService) Submit(ctx context.Context, actor, assignmentID uuid.UU
 			" ผู้ช่วยสอนรับค่าตอบแทนช่วงเวลาเดียวกันจากสองรายการไม่ได้ ให้แก้ไขหรือลบรายการที่ซ้อนก่อน")
 	}
 	// RETURNING the months so the lecturer's notice can name them (below).
-	monthRows, err := s.pool.Query(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err = lockWorklogTimetables(ctx, tx, []uuid.UUID{assignmentID}); err != nil {
+		return err
+	}
+	monthRows, err := tx.Query(ctx, `
 		UPDATE work_logs wl SET status='submitted', submitted_at=NOW(), reject_reason=NULL
 		WHERE wl.assignment_id=$1 AND wl.status IN ('draft','rejected')
 		  AND `+submittableRowSQL("wl")+`
@@ -4000,6 +4011,9 @@ func (s *WorkLogService) Submit(ctx context.Context, actor, assignmentID uuid.UU
 	}
 	monthRows.Close()
 	if err := monthRows.Err(); err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
 	if submittedRows == 0 {
@@ -4148,6 +4162,9 @@ func (s *WorkLogService) ApproveMany(ctx context.Context, actor uuid.UUID, assig
 	for _, id := range ids {
 		tas = append(tas, ctxs[id].TAID)
 	}
+	if err := lockWorklogTimetables(ctx, tx, ids); err != nil {
+		return err
+	}
 	if err := lockApprovalTAs(ctx, tx, tas); err != nil {
 		return err
 	}
@@ -4265,6 +4282,9 @@ func (s *WorkLogService) Approve(ctx context.Context, actor, assignmentID uuid.U
 	}
 	defer tx.Rollback(ctx)
 
+	if err := lockWorklogTimetables(ctx, tx, []uuid.UUID{assignmentID}); err != nil {
+		return err
+	}
 	if err := lockApprovalTAs(ctx, tx, []uuid.UUID{ac.TAID}); err != nil {
 		return err
 	}
@@ -5240,6 +5260,9 @@ func (s *WorkLogService) Reject(ctx context.Context, actor, assignmentID uuid.UU
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err = lockWorklogTimetables(ctx, tx, []uuid.UUID{assignmentID}); err != nil {
+		return err
+	}
 	moving, hours, err := worklogSetSnapshot(ctx, tx, assignmentID, yearMonth, "submitted")
 	if err != nil {
 		return err

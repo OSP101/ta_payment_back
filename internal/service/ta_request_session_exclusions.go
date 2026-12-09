@@ -199,8 +199,8 @@ func (s *TARequestService) applyCrossSessionOutcome(ctx context.Context, tx pgx.
 		if err != nil {
 			return nil, err
 		}
-		// Never hide existing pay during a later reevaluation.
-		if _, err := tx.Exec(ctx, `UPDATE ta_request_assignments SET state=CASE WHEN $2='dropped' AND EXISTS(SELECT 1 FROM work_logs WHERE assignment_id=$1) THEN 'trimmed'::ta_assignment_state ELSE $2::ta_assignment_state END,
+		// Historical rows are returned by retrospective review, not kept eligible.
+		if _, err := tx.Exec(ctx, `UPDATE ta_request_assignments SET state=$2::ta_assignment_state,
  state_reason=CASE WHEN $3 THEN state_reason ELSE (SELECT string_agg(reason,E'\n' ORDER BY schedule_id) FROM ta_assignment_session_exclusions WHERE assignment_id=$1) END,state_decided_at=NOW() WHERE id=$1`, a.id, state, ownClashing > 0); err != nil {
 			return nil, err
 		}

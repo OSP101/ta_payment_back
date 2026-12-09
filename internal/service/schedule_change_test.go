@@ -148,7 +148,7 @@ func TestScheduleChange_CurrentCourseAppointmentAndStaffPathRequired(t *testing.
 		t.Fatal("request before appointment")
 	}
 }
-func TestScheduleChange_ProgressLocksSubmissionDecisionAndWithdrawal(t *testing.T) {
+func TestScheduleChange_ProgressAllowsEvidenceReviewButLocksWithdrawal(t *testing.T) {
 	f, s, req := changeFixture(t)
 	in := changeInput(t, f, s, "delete")
 	r, _, err := s.CreateScheduleChange(f.ctx, f.TAID, in, changeEvidence(), strings.Repeat("a", 64))
@@ -156,18 +156,18 @@ func TestScheduleChange_ProgressLocksSubmissionDecisionAndWithdrawal(t *testing.
 		t.Fatal(err)
 	}
 	f.exec(`INSERT INTO work_logs(id,assignment_id,work_date,start_time,end_time,hours,activity,status,submitted_at) VALUES(gen_random_uuid(),$1,CURRENT_DATE,'13:00','14:00',1,'lab','submitted',now())`, f.assignmentID(req))
-	if err = s.DecideScheduleChange(f.ctx, f.StaffID, r.TicketID, "approved", ""); err == nil {
-		t.Fatal("approved after submission")
+	if _, err = f.Pool.Exec(f.ctx, `DELETE FROM ta_class_schedules WHERE user_id=$1`, f.TAID); err == nil {
+		t.Fatal("database progress guard bypassed")
+	}
+	if err = s.DecideScheduleChange(f.ctx, f.StaffID, r.TicketID, "approved", ""); err != nil {
+		t.Fatal(err)
 	}
 	if err = s.DecideScheduleChange(f.ctx, f.TAID, r.TicketID, "cancelled", ""); err == nil {
 		t.Fatal("withdrawn after submission")
 	}
 	in.ClientID = uuid.New()
 	if _, _, err = s.CreateScheduleChange(f.ctx, f.TAID, in, changeEvidence(), strings.Repeat("a", 64)); err == nil {
-		t.Fatal("created after submission")
-	}
-	if _, err = f.Pool.Exec(f.ctx, `DELETE FROM ta_class_schedules WHERE user_id=$1`, f.TAID); err == nil {
-		t.Fatal("database progress guard bypassed")
+		t.Fatal("requested a removed timetable course")
 	}
 	f.exec(`DELETE FROM work_logs WHERE assignment_id=$1`, f.assignmentID(req))
 	if err = s.DecideScheduleChange(f.ctx, f.TAID, r.TicketID, "cancelled", ""); err == nil {
@@ -182,9 +182,6 @@ func TestScheduleChange_ProgressLocksSubmissionDecisionAndWithdrawal(t *testing.
 	detail, e := f.Req.Detail(f.ctx, req)
 	if e != nil || detail.CanStaffEdit || detail.CanCancel {
 		t.Fatalf("progressed request controls: %v %v", detail, e)
-	}
-	if err = s.DecideScheduleChange(f.ctx, f.StaffID, r.TicketID, "rejected", "มีการส่งเวลาแล้ว"); err != nil {
-		t.Fatal(err)
 	}
 }
 func TestScheduleChange_StaleRequestAndTransactionRollback(t *testing.T) {
@@ -241,8 +238,8 @@ func TestScheduleChange_SubmissionRaceIsSerialized(t *testing.T) {
 	}
 	select {
 	case err = <-result:
-		if err == nil {
-			t.Fatal("approval raced past submission")
+		if err != nil {
+			t.Fatal("staff correction failed after serialized submission", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("decision did not finish")

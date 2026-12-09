@@ -58,6 +58,8 @@ func (s *Scheduler) loop(ctx context.Context) {
 
 	// เก็บวันที่รันล่าสุดใน DB แล้วเช็คทุกชั่วโมงว่าวันนี้รันไปหรือยัง —
 	// ทนต่อการรีสตาร์ทได้จริง ต่างจาก ticker แบบเดิมที่นับจากเวลา boot
+	rechecks := time.NewTicker(30 * time.Second)
+	defer rechecks.Stop()
 	ticker := time.NewTicker(1 * time.Hour)
 	defer ticker.Stop()
 
@@ -65,6 +67,10 @@ func (s *Scheduler) loop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-rechecks.C:
+			if _, err := s.svc.TARequest.SweepTimetableRevalidations(ctx); err != nil {
+				slog.ErrorContext(ctx, "scheduler_step_failed", "step", "timetable_revalidation", "error", err)
+			}
 		case <-ticker.C:
 			s.tick(ctx)
 			if s.shouldRunDaily(ctx) {
@@ -145,6 +151,13 @@ func (s *Scheduler) tick(ctx context.Context) {
 		slog.ErrorContext(ctx, "scheduler_step_failed", "step", "ta_request_sweep", "error", err)
 	} else if n > 0 {
 		log.Printf("scheduler: finalised %d pending TA request(s)", n)
+	}
+
+	if n, err := s.svc.TARequest.SweepTimetableRevalidations(ctx); err != nil {
+		runErr = err
+		slog.ErrorContext(ctx, "scheduler_step_failed", "step", "timetable_revalidation", "error", err)
+	} else if n > 0 {
+		log.Printf("scheduler: revalidated %d timetable(s)", n)
 	}
 
 	// TA-request window notices: "requests are open" once a lecturer has a

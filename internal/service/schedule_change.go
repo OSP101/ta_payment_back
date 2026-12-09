@@ -28,7 +28,7 @@ func lockScheduleChange(ctx context.Context, tx pgx.Tx, user, term uuid.UUID) er
 	if err := lockTermRequests(ctx, tx, term); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,177))`, user.String()+"/"+term.String()); err != nil {
+	if err := lockRelatedTimetables(ctx, tx, user, term); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,7))`, "ta_class_schedules/"+user.String()+"/"+term.String())
@@ -39,6 +39,7 @@ type ScheduleChangeAccess struct {
 	NeedsResubmission bool       `json:"needs_schedule_resubmission"`
 	ResubmissionID    *uuid.UUID `json:"schedule_resubmission_id,omitempty"`
 	AppointmentIssued bool       `json:"appointment_issued"`
+	CanCancel         bool       `json:"can_cancel_change"`
 	CanRequest        bool       `json:"can_request_change"`
 	Reason            string     `json:"change_lock_reason"`
 }
@@ -50,9 +51,11 @@ func (s *WorkloadService) ScheduleChangeAccess(ctx context.Context, user, term u
 	if err != nil {
 		return out, err
 	}
-	if out.Reason, err = s.ScheduleLockedReason(ctx, user, term); err != nil {
-		return out, err
+	cancelReason, e := s.ScheduleLockedReason(ctx, user, term)
+	if e != nil {
+		return out, e
 	}
+	out.CanCancel = cancelReason == ""
 	out.ResubmissionID, err = pendingScheduleResubmission(ctx, s.pool, user, term)
 	if err != nil {
 		return out, err
@@ -62,6 +65,7 @@ func (s *WorkloadService) ScheduleChangeAccess(ctx context.Context, user, term u
 		out.Reason = scheduleResubmissionReason
 	}
 	out.CanRequest = out.AppointmentIssued && out.Reason == ""
+	out.CanCancel = out.CanCancel && out.CanRequest
 	return out, nil
 }
 
@@ -207,11 +211,6 @@ func (s *WorkloadService) CreateScheduleChange(ctx context.Context, user uuid.UU
 	if !issued {
 		return out, false, Conflict("ยังไม่ออกใบแต่งตั้ง กรุณาติดต่อเจ้าหน้าที่ผ่านช่องทางปกติเพื่อรีเซ็ตข้อมูล")
 	}
-	if reason, err := scheduleLockedReason(ctx, tx, user, in.TermID); err != nil {
-		return out, false, err
-	} else if reason != "" {
-		return out, false, Conflict(reason)
-	}
 	if pending, e := pendingScheduleResubmission(ctx, tx, user, in.TermID); e != nil {
 		return out, false, e
 	} else if pending != nil {
@@ -297,7 +296,11 @@ func (s *WorkloadService) ScheduleChangeForTicket(ctx context.Context, actor, ti
 	if err != nil {
 		return nil, err
 	}
-	r.ChangeLockReason, err = s.ScheduleLockedReason(ctx, r.RequesterID, r.TermID)
+	if pending, e := pendingScheduleResubmission(ctx, s.pool, r.RequesterID, r.TermID); e != nil {
+		err = e
+	} else if pending != nil {
+		r.ChangeLockReason = scheduleResubmissionReason
+	}
 	return &r, err
 }
 func (s *WorkloadService) DecideScheduleChange(ctx context.Context, actor, ticket uuid.UUID, decision, reason string) error {
@@ -349,7 +352,7 @@ func (s *WorkloadService) DecideScheduleChange(ctx context.Context, actor, ticke
 	if status != "pending" {
 		return Conflict("คำร้องนี้ได้รับการดำเนินการแล้ว")
 	}
-	if decision != "rejected" {
+	if decision == "cancelled" {
 		if why, e := scheduleLockedReason(ctx, tx, r.RequesterID, r.TermID); e != nil {
 			return e
 		} else if why != "" {
@@ -369,6 +372,9 @@ func (s *WorkloadService) DecideScheduleChange(ctx context.Context, actor, ticke
 			return e
 		} else if !issued {
 			return Conflict("ไม่พบใบแต่งตั้งสำหรับคำร้องนี้ กรุณาปฏิเสธคำร้อง")
+		}
+		if _, err = tx.Exec(ctx, `SELECT set_config('tapay.schedule_correction_actor',$1,true),set_config('tapay.schedule_correction_request',$2,true)`, actor.String(), r.ID.String()); err != nil {
+			return err
 		}
 		all, e := loadChangeClasses(ctx, tx, r.RequesterID, r.TermID)
 		if e != nil {
@@ -401,8 +407,13 @@ func (s *WorkloadService) DecideScheduleChange(ctx context.Context, actor, ticke
 		if err != nil {
 			return err
 		}
+		// An evidence-backed removal of the last class is a complete timetable.
+		// Make the approved proof visible to checks in this same transaction.
+		if _, err = tx.Exec(ctx, `UPDATE ta_schedule_change_requests SET status='approved',decided_by=$2,decided_at=now() WHERE id=$1`, r.ID, actor); err != nil {
+			return err
+		}
 		if s.requests != nil {
-			rows, e := tx.Query(ctx, `SELECT DISTINCT r.id FROM ta_requests r JOIN ta_request_assignments a ON a.request_id=r.id JOIN teaching_courses tc ON tc.id=r.teaching_course_id WHERE a.ta_id=$1 AND tc.term_id=$2 AND (r.status='approved' OR (r.status='rejected' AND r.decided_by IS NULL AND r.reject_reason IN ($3,$4))) ORDER BY r.id`, r.RequesterID, r.TermID, clashRejectReason, legacyClashRejectReason)
+			rows, e := tx.Query(ctx, `SELECT DISTINCT r.id FROM ta_requests r JOIN ta_request_assignments a ON a.request_id=r.id JOIN teaching_courses tc ON tc.id=r.teaching_course_id WHERE a.ta_id=$1 AND tc.term_id=$2 AND (r.status='approved' OR (r.status='rejected' AND r.decided_by IS NULL)) ORDER BY r.id`, r.RequesterID, r.TermID)
 			if e != nil {
 				return e
 			}
@@ -432,6 +443,12 @@ func (s *WorkloadService) DecideScheduleChange(ctx context.Context, actor, ticke
 	if _, err = tx.Exec(ctx, `UPDATE ta_schedule_change_requests SET status=$2,decision_reason=$3,decided_by=$4,decided_at=now() WHERE id=$1`, r.ID, decision, reason, actor); err != nil {
 		return err
 	}
+	var financeFollowup bool
+	if decision == "approved" {
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ta_worklog_timetable_reviews h JOIN work_logs w ON w.id=h.worklog_id JOIN ta_request_assignments a ON a.id=w.assignment_id JOIN ta_requests rq ON rq.id=a.request_id JOIN teaching_courses tc ON tc.id=rq.teaching_course_id WHERE a.ta_id=$1 AND tc.term_id=$2 AND h.finance_locked AND h.resolved_at IS NULL)`, r.RequesterID, r.TermID).Scan(&financeFollowup); err != nil {
+			return err
+		}
+	}
 	text := "เจ้าหน้าที่อนุมัติคำร้องและปรับตารางเรียนพร้อมคำนวณสถานะและชั่วโมง TA ใหม่แล้ว"
 	if decision == "rejected" {
 		text = "เจ้าหน้าที่ปฏิเสธคำร้อง\nเหตุผล: " + reason
@@ -439,10 +456,18 @@ func (s *WorkloadService) DecideScheduleChange(ctx context.Context, actor, ticke
 	if decision == "cancelled" {
 		text = "TA ถอนคำร้องแก้ไขตารางเรียนแล้ว"
 	}
+	if financeFollowup {
+		text += "\nพบเวลาที่ผิดเงื่อนไขในเอกสารเบิกจ่ายที่ส่งออกแล้ว ระงับคาบที่มีปัญหาและรอเจ้าหน้าที่จัดการเอกสารเดิม โดยไม่ย้อนยอดการเงินอัตโนมัติ"
+	}
 	if err = support.RequestDecisionTx(ctx, tx, actor, ticket, text); err != nil {
 		return err
 	}
-	if err = s.aud.LogTx(ctx, tx, audit.Entry{ActorID: &actor, Action: "ta_schedule_change." + decision, Entity: "ta_schedule_change_request", EntityID: r.ID.String(), Before: r, After: map[string]any{"status": decision, "reason": reason, "blocks": r.Proposed}}); err != nil {
+	if financeFollowup {
+		if _, err = tx.Exec(ctx, `UPDATE support_tickets SET status='working',closed_at=NULL,resolution='' WHERE id=$1`, ticket); err != nil {
+			return err
+		}
+	}
+	if err = s.aud.LogTx(ctx, tx, audit.Entry{ActorID: &actor, Action: "ta_schedule_change." + decision, Entity: "ta_schedule_change_request", EntityID: r.ID.String(), Before: r, After: map[string]any{"status": decision, "reason": reason, "blocks": r.Proposed, "finance_followup": financeFollowup}}); err != nil {
 		return err
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -450,6 +475,9 @@ func (s *WorkloadService) DecideScheduleChange(ctx context.Context, actor, ticke
 	}
 	for id, o := range outcomes {
 		s.requests.notifyTimetableRecheck(ctx, id, o)
+	}
+	if decision == "approved" && s.requests != nil {
+		return s.requests.ReevaluateForTA(ctx, r.RequesterID, r.TermID)
 	}
 	return nil
 }

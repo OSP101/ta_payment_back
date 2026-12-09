@@ -65,6 +65,11 @@ func (s *WorkloadService) ResetTAData(ctx context.Context, actor, target uuid.UU
 	if !isTA {
 		return Invalid("บัญชีนี้ไม่ใช่ผู้ช่วยสอน")
 	}
+	if in.Schedule {
+		if err = lockTermRequests(ctx, tx, in.TermID); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, target.String()); err != nil {
 		return err
 	}

@@ -85,9 +85,8 @@ func TestRecheckLeavesAnUnchangedVerdictAlone(t *testing.T) {
 	}
 }
 
-// Logged hours hang off the assignment and exports skip dropped ones, so a
-// recheck must not drop an assignment the TA has already logged against.
-func TestRecheckKeepsAnAssignmentWithLoggedHours(t *testing.T) {
+// Existing work is retained as history but cannot preserve an invalid appointment.
+func TestRecheckRejectsAnInvalidAssignmentDespiteLoggedHours(t *testing.T) {
 	rf := newRequestFixture(t, fixtureOpts{})
 	res, err := rf.Req.Create(rf.ctx, rf.LecturerID, rf.createInput())
 	if err != nil {
@@ -98,10 +97,10 @@ func TestRecheckKeepsAnAssignmentWithLoggedHours(t *testing.T) {
 	         VALUES ($1, CURRENT_DATE, '13:00', '15:00', 2, 'lab')`, rf.assignmentID(res.ID))
 
 	rf.saveTimetable(1, "13:00", "16:00")
-	if state, _ := rf.assignmentState(res.ID); state == "dropped" {
-		t.Fatal("an assignment with logged hours must not be dropped by a recheck")
+	if state, _ := rf.assignmentState(res.ID); state != "dropped" {
+		t.Fatal("logged hours preserved an invalid assignment")
 	}
-	if st := rf.status(res.ID); st != "approved" {
-		t.Errorf("status = %q, want approved — the assignment is still on the request", st)
+	if st := rf.status(res.ID); st != "rejected" {
+		t.Errorf("status = %q, want rejected", st)
 	}
 }
