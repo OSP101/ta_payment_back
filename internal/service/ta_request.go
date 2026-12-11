@@ -2596,6 +2596,8 @@ type TARequestSummary struct {
 	// the button's enabled state can never drift from what Cancel itself
 	// checks (the same reasoning ExportPreview.CanExport already follows).
 	CanCancel bool `json:"can_cancel"`
+	// EditBlockReasons explains downstream locks to staff, including draft work logs.
+	EditBlockReasons []string `json:"edit_block_reasons"`
 	// CanStaffEdit permits replacement only before work or payout records exist.
 	CanStaffEdit      bool `json:"can_staff_edit"`
 	AppointmentIssued bool `json:"appointment_issued"`
@@ -2608,6 +2610,16 @@ type TARequestSummary struct {
 	TANames string     `json:"ta_names"`
 	BatchID *uuid.UUID `json:"batch_id,omitempty"`
 }
+
+// requestEditBlockReasonsSQL shares the same downstream scope as CanStaffEdit.
+// Draft work logs count too; describe their actual status without implying submission.
+const requestEditBlockReasonsSQL = `ARRAY_REMOVE(ARRAY[
+ CASE WHEN EXISTS (SELECT 1 FROM work_logs w JOIN ta_request_assignments a ON a.id=w.assignment_id WHERE a.request_id=r.id) THEN
+   CASE WHEN EXISTS (SELECT 1 FROM work_logs w JOIN ta_request_assignments a ON a.id=w.assignment_id WHERE a.request_id=r.id AND w.status<>'draft') THEN 'worklogs' ELSE 'draft_worklogs' END END,
+ CASE WHEN EXISTS (SELECT 1 FROM ta_timetable_progress p JOIN ta_request_assignments a ON a.ta_id=p.ta_id WHERE a.request_id=r.id AND p.term_id=tc.term_id) THEN 'timetable_progress' END,
+ CASE WHEN EXISTS (SELECT 1 FROM grad_lump_ledger g JOIN ta_request_assignments a ON a.ta_id=g.ta_id WHERE a.request_id=r.id AND g.teaching_course_id=tc.id) THEN 'lump_payment' END,
+ CASE WHEN EXISTS (SELECT 1 FROM submission_period_status st JOIN ta_request_assignments a ON a.ta_id=st.ta_id WHERE a.request_id=r.id AND st.teaching_course_id=tc.id AND st.status IN ('exported','finance_sent')) THEN 'exported' END
+]::text[],NULL)`
 
 const requestSummarySelect = `
 	SELECT r.id, tc.code, tc.name_th, r.status::text, r.submitted_at, r.decided_at, r.decided_by, r.reject_reason, r.teaching_course_id,
@@ -2632,7 +2644,7 @@ const requestSummarySelect = `
 	       COALESCE((SELECT string_agg(DISTINCT tu.first_name || ' ' || tu.last_name, ', ')
 	                 FROM ta_request_assignments ta JOIN users tu ON tu.id = ta.ta_id
 	                 WHERE ta.request_id = r.id), ''),
-	       r.batch_id
+	       r.batch_id, ` + requestEditBlockReasonsSQL + `
 	FROM ta_requests r
 	JOIN teaching_courses tc ON tc.id = r.teaching_course_id
 	JOIN academic_terms at ON at.id = tc.term_id
@@ -2644,7 +2656,7 @@ func scanRequestSummaries(rows pgx.Rows) ([]TARequestSummary, error) {
 	for rows.Next() {
 		var t TARequestSummary
 		var checksRaw []byte
-		if err := rows.Scan(&t.ID, &t.Code, &t.NameTH, &t.Status, &t.SubmittedAt, &t.DecidedAt, &t.DecidedBy, &t.RejectReason, &t.TeachingCourseID, &t.LecturerName, &t.TACount, &t.TermID, &t.AcademicYear, &t.Semester, &t.IsLate, &checksRaw, &t.TrimmedCount, &t.DroppedCount, &t.CanCancel, &t.CanStaffEdit, &t.AppointmentIssued, &t.SubmittedByName, &t.TANames, &t.BatchID); err != nil {
+		if err := rows.Scan(&t.ID, &t.Code, &t.NameTH, &t.Status, &t.SubmittedAt, &t.DecidedAt, &t.DecidedBy, &t.RejectReason, &t.TeachingCourseID, &t.LecturerName, &t.TACount, &t.TermID, &t.AcademicYear, &t.Semester, &t.IsLate, &checksRaw, &t.TrimmedCount, &t.DroppedCount, &t.CanCancel, &t.CanStaffEdit, &t.AppointmentIssued, &t.SubmittedByName, &t.TANames, &t.BatchID, &t.EditBlockReasons); err != nil {
 			return nil, err
 		}
 		if len(checksRaw) > 0 {
@@ -2761,7 +2773,7 @@ func (s *TARequestService) Detail(ctx context.Context, reqID uuid.UUID) (*TARequ
 		       COALESCE((SELECT string_agg(DISTINCT tu.first_name || ' ' || tu.last_name, ', ')
 		                 FROM ta_request_assignments ta JOIN users tu ON tu.id = ta.ta_id
 		                 WHERE ta.request_id = r.id), ''),
-		       r.batch_id
+		       r.batch_id, `+requestEditBlockReasonsSQL+`
 		FROM ta_requests r
 		JOIN teaching_courses tc ON tc.id = r.teaching_course_id
 		JOIN academic_terms at ON at.id = tc.term_id
@@ -2771,7 +2783,7 @@ func (s *TARequestService) Detail(ctx context.Context, reqID uuid.UUID) (*TARequ
 		&d.TeachingCourseID, &d.LecturerName, &d.TACount,
 		&d.TermID, &d.AcademicYear, &d.Semester,
 		&checksRaw, &d.ReimburseScope,
-		&d.IsLate, &d.TrimmedCount, &d.DroppedCount, &d.CanCancel, &d.CanStaffEdit, &d.AppointmentIssued, &d.SubmittedByName, &d.TANames, &d.BatchID)
+		&d.IsLate, &d.TrimmedCount, &d.DroppedCount, &d.CanCancel, &d.CanStaffEdit, &d.AppointmentIssued, &d.SubmittedByName, &d.TANames, &d.BatchID, &d.EditBlockReasons)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, NotFound("ไม่พบคำขอนี้")
