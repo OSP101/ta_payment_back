@@ -92,6 +92,11 @@ func (s *TARequestService) addSections(ctx context.Context, actor uuid.UUID, pri
 	if !teaches {
 		return nil, errors.New("คุณไม่ได้เป็นผู้สอนของรายวิชานี้")
 	}
+	if !privileged {
+		if err := lockTACourseAuthority(ctx, tx, actor, courseID, false); err != nil {
+			return nil, err
+		}
+	}
 	if status != "submitted" && status != "approved" {
 		label := statusLabelTH[status]
 		if label == "" {

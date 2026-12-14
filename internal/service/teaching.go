@@ -26,8 +26,9 @@ import (
 )
 
 type TeachingCourse struct {
-	ID     uuid.UUID `json:"id"`
-	TermID uuid.UUID `json:"term_id"`
+	CanManageTA bool      `json:"can_manage_ta"`
+	ID          uuid.UUID `json:"id"`
+	TermID      uuid.UUID `json:"term_id"`
 	// Course identity — denormalized per-term from the imported registrar file
 	// (no central catalog). A course code is unique within a term.
 	Code string `json:"code"`
@@ -204,15 +205,16 @@ type CreateTeachingCourseInput struct {
 	// The numeric fields carry no validator tags on purpose: the tag fires
 	// first and answers in English ("credits must be ..."). Create checks them
 	// with the shared rules in teaching_rules.go, in Thai.
-	Credits     int                  `json:"credits"`
-	LectureHrs  int                  `json:"lecture_hrs"`
-	LabHrs      int                  `json:"lab_hrs"`
-	SelfHrs     int                  `json:"self_hrs"`
-	StartsOn    *string              `json:"starts_on,omitempty"`
-	EndsOn      *string              `json:"ends_on,omitempty"`
-	NumStudents int                  `json:"num_students"`
-	LecturerIDs []uuid.UUID          `json:"lecturer_ids"`
-	Sections    []CourseSectionInput `json:"sections"`
+	Credits           int                  `json:"credits"`
+	LectureHrs        int                  `json:"lecture_hrs"`
+	LabHrs            int                  `json:"lab_hrs"`
+	SelfHrs           int                  `json:"self_hrs"`
+	StartsOn          *string              `json:"starts_on,omitempty"`
+	EndsOn            *string              `json:"ends_on,omitempty"`
+	NumStudents       int                  `json:"num_students"`
+	LecturerIDs       []uuid.UUID          `json:"lecturer_ids"`
+	PrimaryLecturerID uuid.UUID            `json:"primary_lecturer_id"`
+	Sections          []CourseSectionInput `json:"sections"`
 }
 
 // CourseSectionInput is one section as the manual "add course" form sends it
@@ -351,8 +353,19 @@ func (s *TeachingService) Create(ctx context.Context, actor uuid.UUID, in Create
 	if err := assertActiveLecturers(ctx, tx, lecturerIDs); err != nil {
 		return uuid.Nil, err
 	}
-	for i, lid := range lecturerIDs {
-		primary := i == 0
+	primaryID := in.PrimaryLecturerID
+	if primaryID == uuid.Nil && len(lecturerIDs) == 1 {
+		primaryID = lecturerIDs[0]
+	}
+	foundPrimary := false
+	for _, lid := range lecturerIDs {
+		foundPrimary = foundPrimary || lid == primaryID
+	}
+	if !foundPrimary {
+		return uuid.Nil, Invalid("กรุณาเลือกอาจารย์ผู้รับผิดชอบหลัก 1 คนจากรายชื่อผู้สอน")
+	}
+	for _, lid := range lecturerIDs {
+		primary := lid == primaryID
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO teaching_lecturers (teaching_course_id, lecturer_id, is_primary) VALUES ($1,$2,$3)
 			 ON CONFLICT DO NOTHING`, id, lid, primary); err != nil {
@@ -1216,7 +1229,7 @@ func (s *TeachingService) setNumStudents(ctx context.Context, actor, id uuid.UUI
 // picked — the only way out used to be deleting the course, which Delete
 // itself refuses once any TA, request or export exists. Added 15/09/2026 for
 // TOR §3.2 ข.3.
-func (s *TeachingService) ReplaceLecturers(ctx context.Context, actor, tcID uuid.UUID, lecturerIDs []uuid.UUID, primaryID uuid.UUID) error {
+func (s *TeachingService) ReplaceLecturers(ctx context.Context, actor, tcID uuid.UUID, lecturerIDs []uuid.UUID, primaryID uuid.UUID, reasons ...string) error {
 	priv, err := isPrivileged(ctx, s.pool, actor)
 	if err != nil {
 		return err
@@ -1266,6 +1279,19 @@ func (s *TeachingService) ReplaceLecturers(ctx context.Context, actor, tcID uuid
 		return err
 	}
 
+	reason := ""
+	if len(reasons) > 0 {
+		reason = strings.TrimSpace(reasons[0])
+	}
+	var previousPrimary uuid.UUID
+	for _, lecturer := range before {
+		if lecturer.IsPrimary {
+			previousPrimary = lecturer.ID
+		}
+	}
+	if previousPrimary != primaryID && len([]rune(reason)) < 10 {
+		return Invalid("กรุณาระบุเหตุผลที่เปลี่ยนอาจารย์ผู้รับผิดชอบหลักอย่างน้อย 10 ตัวอักษร")
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM teaching_lecturers WHERE teaching_course_id = $1`, tcID); err != nil {
 		return err
 	}
@@ -1283,7 +1309,7 @@ func (s *TeachingService) ReplaceLecturers(ctx context.Context, actor, tcID uuid
 	}
 
 	if err := s.aud.LogTx(ctx, tx, audit.Entry{ActorID: &actor, Action: "teaching_course.lecturers.replace",
-		Entity: "teaching_course", EntityID: tcID.String(), Before: before, After: after}); err != nil {
+		Entity: "teaching_course", EntityID: tcID.String(), Before: before, After: after, Note: reason}); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -4329,6 +4355,9 @@ func (s *TeachingService) commitOneCourse(ctx context.Context, actor, termID uui
 		return uuid.Nil, err
 	}
 
+	if len(matched) > 1 {
+		return uuid.Nil, Invalid("รายวิชาที่มีผู้สอนหลายคนต้องเลือกอาจารย์ผู้รับผิดชอบหลักในหน้าตรวจสอบการนำเข้า")
+	}
 	nameTH := strings.TrimSpace(c.name)
 	if nameTH == "" {
 		nameTH = c.code

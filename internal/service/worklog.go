@@ -62,8 +62,8 @@ func (s *WorkLogService) assertTAOwnsAssignment(ctx context.Context, actor, assi
 }
 
 // assertCanReview ensures the actor may approve/reject work logs for the
-// assignment: either a privileged (staff/admin) user, or a lecturer who teaches
-// the parent course.
+// assignment: either a privileged (staff/admin) user, or the unique primary
+// lecturer of the parent course. Co-teachers retain read access.
 func (s *WorkLogService) assertCanReview(ctx context.Context, actor, assignmentID uuid.UUID, privileged bool) (*assignmentContext, error) {
 	ac, err := loadAssignmentContext(ctx, s.pool, assignmentID)
 	if err != nil {
@@ -72,7 +72,7 @@ func (s *WorkLogService) assertCanReview(ctx context.Context, actor, assignmentI
 	if privileged {
 		return ac, nil
 	}
-	owns, err := lecturerOwnsCourse(ctx, s.pool, actor, ac.TeachingCourseID)
+	owns, err := primaryLecturerOwnsCourse(ctx, s.pool, actor, ac.TeachingCourseID)
 	if err != nil {
 		return nil, err
 	}
@@ -4044,7 +4044,7 @@ func (s *WorkLogService) Submit(ctx context.Context, actor, assignmentID uuid.UU
 	// Tell the course's lecturers there is work waiting — without this the
 	// approver only discovers pending batches by polling their reports page.
 	if s.notify != nil {
-		if lects, err := courseLecturerIDs(ctx, s.pool, ac.TeachingCourseID); err == nil {
+		if lects, err := coursePrimaryLecturerIDs(ctx, s.pool, ac.TeachingCourseID); err == nil {
 			t := s.notifyTarget(ctx, ac.TeachingCourseID)
 			taName := personName(ctx, s.pool, ac.TAID)
 			months := make([]string, 0, len(submittedMonths))
@@ -4125,7 +4125,11 @@ func pendingApprovalBaht(ctx context.Context, tx pgx.Tx, assignmentID uuid.UUID,
 // compares each assignment against the course cap on its own; two sections that
 // each fit can still exceed it together. Here the batch's cost is summed per
 // course FIRST, then compared once.
-func (s *WorkLogService) ApproveMany(ctx context.Context, actor uuid.UUID, assignmentIDs []uuid.UUID, yearMonth string, privileged bool) error {
+func (s *WorkLogService) ApproveMany(ctx context.Context, actor uuid.UUID, assignmentIDs []uuid.UUID, yearMonth string, privileged bool, reasons ...string) error {
+	reviewReason := ""
+	if len(reasons) > 0 {
+		reviewReason = strings.TrimSpace(reasons[0])
+	}
 	if len(assignmentIDs) == 0 {
 		return Invalid("ไม่ได้ระบุรายการที่จะอนุมัติ")
 	}
@@ -4145,6 +4149,9 @@ func (s *WorkLogService) ApproveMany(ctx context.Context, actor uuid.UUID, assig
 		if err != nil {
 			return err
 		}
+		if err := s.assertApprovalReason(ctx, actor, ac.TeachingCourseID, privileged, reviewReason); err != nil {
+			return err
+		}
 		if err := assertNoFinanceLockedRows(ctx, s.pool, id, []string{"submitted"}, yearMonth); err != nil {
 			return err
 		}
@@ -4157,6 +4164,14 @@ func (s *WorkLogService) ApproveMany(ctx context.Context, actor uuid.UUID, assig
 		return err
 	}
 	defer tx.Rollback(ctx)
+	for _, id := range ids {
+		if err := lockTACourseAuthority(ctx, tx, actor, ctxs[id].TeachingCourseID, privileged); err != nil {
+			return err
+		}
+		if err := s.assertApprovalReason(ctx, actor, ctxs[id].TeachingCourseID, privileged, reviewReason); err != nil {
+			return err
+		}
+	}
 
 	tas := make([]uuid.UUID, 0, len(ids))
 	for _, id := range ids {
@@ -4225,7 +4240,7 @@ func (s *WorkLogService) ApproveMany(ctx context.Context, actor uuid.UUID, assig
 		if err := s.aud.LogTx(ctx, tx, audit.Entry{ActorID: &actor, Action: "worklog.approve",
 			Entity: "assignment", EntityID: id.String(), Note: yearMonth,
 			Before: map[string]any{"status": "submitted", "rows": moving},
-			After:  map[string]any{"status": "approved", "count": tag.RowsAffected(), "hours": hours},
+			After:  map[string]any{"status": "approved", "count": tag.RowsAffected(), "hours": hours, "reason": reviewReason},
 		}); err != nil {
 			return err
 		}
@@ -4263,12 +4278,19 @@ func (s *WorkLogService) ApproveMany(ctx context.Context, actor uuid.UUID, assig
 // yearMonth ("YYYY-MM") approves only that month's submitted rows — lecturers
 // asked for per-month decisions because a batch is usually wrong in one month
 // only. "" keeps the legacy whole-batch behaviour.
-func (s *WorkLogService) Approve(ctx context.Context, actor, assignmentID uuid.UUID, yearMonth string, privileged bool) error {
+func (s *WorkLogService) Approve(ctx context.Context, actor, assignmentID uuid.UUID, yearMonth string, privileged bool, reasons ...string) error {
+	reviewReason := ""
+	if len(reasons) > 0 {
+		reviewReason = strings.TrimSpace(reasons[0])
+	}
 	if err := validateYearMonth(yearMonth); err != nil {
 		return err
 	}
 	ac, err := s.assertCanReview(ctx, actor, assignmentID, privileged)
 	if err != nil {
+		return err
+	}
+	if err := s.assertApprovalReason(ctx, actor, ac.TeachingCourseID, privileged, reviewReason); err != nil {
 		return err
 	}
 	// Refuse if any row being approved falls in a month already handed to
@@ -4281,6 +4303,12 @@ func (s *WorkLogService) Approve(ctx context.Context, actor, assignmentID uuid.U
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockTACourseAuthority(ctx, tx, actor, ac.TeachingCourseID, privileged); err != nil {
+		return err
+	}
+	if err := s.assertApprovalReason(ctx, actor, ac.TeachingCourseID, privileged, reviewReason); err != nil {
+		return err
+	}
 
 	if err := lockWorklogTimetables(ctx, tx, []uuid.UUID{assignmentID}); err != nil {
 		return err
@@ -4333,7 +4361,7 @@ func (s *WorkLogService) Approve(ctx context.Context, actor, assignmentID uuid.U
 		ActorID: &actor, Action: "worklog.approve", Entity: "assignment", EntityID: assignmentID.String(),
 		Note:   yearMonth,
 		Before: map[string]any{"status": "submitted", "rows": moving},
-		After:  map[string]any{"status": "approved", "count": tag.RowsAffected(), "hours": hours},
+		After:  map[string]any{"status": "approved", "count": tag.RowsAffected(), "hours": hours, "reason": reviewReason},
 	}); err != nil {
 		return err
 	}
@@ -4523,6 +4551,7 @@ func (s *WorkLogService) ListPending(ctx context.Context, actor uuid.UUID, privi
 // batch. Sourced from the audit_logs table so the record survives even if
 // the underlying assignment is later modified.
 type ApprovalHistoryEntry struct {
+	Reason       string    `json:"reason,omitempty"`
 	ID           int64     `json:"id"`
 	At           time.Time `json:"at"`
 	Action       string    `json:"action"` // "worklog.approve" | "worklog.reject"
@@ -4596,7 +4625,7 @@ func (s *WorkLogService) ListApprovalHistory(ctx context.Context, actor, tcID uu
 		       u.first_name || ' ' || u.last_name, COALESCE(al.note, ''),
 		       COALESCE(au.first_name || ' ' || au.last_name, ''),
 		       COALESCE(al.actor_role::text, ''),
-		       COALESCE(al.before -> 'rows', '[]'::jsonb)
+		       COALESCE(al.before -> 'rows', '[]'::jsonb), COALESCE(al.after ->> 'reason', '')
 		FROM audit_logs al
 		JOIN ta_request_assignments a ON a.id::text = al.entity_id
 		JOIN sections sec ON sec.id = a.section_id
@@ -4617,7 +4646,7 @@ func (s *WorkLogService) ListApprovalHistory(ctx context.Context, actor, tcID uu
 		var rowsJSON []byte
 		if err := rows.Scan(&e.ID, &e.At, &e.Action, &e.AssignmentID,
 			&e.SecNo, &e.Track, &e.TAName, &e.Note,
-			&e.ActorName, &e.ActorRole, &rowsJSON); err != nil {
+			&e.ActorName, &e.ActorRole, &rowsJSON, &e.Reason); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(rowsJSON, &e.Rows); err != nil {
@@ -4803,7 +4832,7 @@ func (s *WorkLogService) StaffUpsert(ctx context.Context, actor uuid.UUID, privi
 	// with a second caller the service has to own the rule, or any lecturer
 	// could edit any course's hours.
 	if !privileged {
-		owns, err := lecturerOwnsCourse(ctx, s.pool, actor, ac.TeachingCourseID)
+		owns, err := primaryLecturerOwnsCourse(ctx, s.pool, actor, ac.TeachingCourseID)
 		if err != nil {
 			return uuid.Nil, err
 		}
@@ -5189,7 +5218,7 @@ func (s *WorkLogService) StaffDelete(ctx context.Context, actor uuid.UUID, privi
 	}
 	// Same rule as StaffUpsert: a lecturer may only touch their own course.
 	if !privileged {
-		owns, err := lecturerOwnsCourse(ctx, s.pool, actor, tcID)
+		owns, err := primaryLecturerOwnsCourse(ctx, s.pool, actor, tcID)
 		if err != nil {
 			return err
 		}
@@ -5260,6 +5289,9 @@ func (s *WorkLogService) Reject(ctx context.Context, actor, assignmentID uuid.UU
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockTACourseAuthority(ctx, tx, actor, ac.TeachingCourseID, privileged); err != nil {
+		return err
+	}
 	if err = lockWorklogTimetables(ctx, tx, []uuid.UUID{assignmentID}); err != nil {
 		return err
 	}
@@ -5270,7 +5302,7 @@ func (s *WorkLogService) Reject(ctx context.Context, actor, assignmentID uuid.UU
 	// The route also admits staff/admin. The course's own lecturer is still
 	// "the lecturer" when they happen to hold a staff role too.
 	byRole := "lecturer"
-	if owns, err := lecturerOwnsCourse(ctx, s.pool, actor, ac.TeachingCourseID); err != nil {
+	if owns, err := primaryLecturerOwnsCourse(ctx, s.pool, actor, ac.TeachingCourseID); err != nil {
 		return err
 	} else if !owns {
 		byRole = "staff"
@@ -5364,4 +5396,18 @@ func thaiYearMonth(ym string) string {
 		return ""
 	}
 	return fmt.Sprintf("%s %d", thaiMonthNames[m], y+543)
+}
+
+func (s *WorkLogService) assertApprovalReason(ctx context.Context, actor, courseID uuid.UUID, privileged bool, reason string) error {
+	if !privileged {
+		return nil
+	}
+	primary, err := primaryLecturerOwnsCourse(ctx, s.pool, actor, courseID)
+	if err != nil {
+		return err
+	}
+	if !primary && len([]rune(reason)) < 10 {
+		return Invalid("กรุณาระบุเหตุผลที่เจ้าหน้าที่อนุมัติแทนอาจารย์หลักอย่างน้อย 10 ตัวอักษร")
+	}
+	return nil
 }

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestConcurrentCoLecturerSubmissionsReserveMissingTimetableTAOnce(t *testing.T) {
+func TestConcurrentPrimaryLecturerSubmissionsReserveMissingTimetableTAOnce(t *testing.T) {
 	f := newRequestFixture(t, fixtureOpts{})
 	other := f.insertUser("lecturer", "co-lecturer")
 	f.exec(`INSERT INTO teaching_lecturers(teaching_course_id,lecturer_id,is_primary) VALUES($1,$2,false)`, f.CourseID, other)
@@ -17,7 +17,7 @@ func TestConcurrentCoLecturerSubmissionsReserveMissingTimetableTAOnce(t *testing
 	start := make(chan struct{})
 	results := make(chan error, 2)
 	var wg sync.WaitGroup
-	for _, lect := range []uuid.UUID{f.LecturerID, other} {
+	for _, lect := range []uuid.UUID{f.LecturerID, f.LecturerID} {
 		wg.Add(1)
 		go func(id uuid.UUID) {
 			defer wg.Done()
@@ -48,7 +48,7 @@ func TestConcurrentCoLecturerSubmissionsReserveMissingTimetableTAOnce(t *testing
 	}
 }
 
-func TestConcurrentCoLecturerPartialOverlapIsAtomic(t *testing.T) {
+func TestConcurrentPrimaryLecturerPartialOverlapIsAtomic(t *testing.T) {
 	for _, mode := range []string{"partial", "disjoint", "reversed"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newRequestFixture(t, fixtureOpts{})
@@ -78,7 +78,7 @@ func TestConcurrentCoLecturerPartialOverlapIsAtomic(t *testing.T) {
 			start := make(chan struct{})
 			results := make(chan error, 2)
 			go func() { <-start; _, err := f.Req.Create(ctx, f.LecturerID, input(left)); results <- err }()
-			go func() { <-start; _, err := f.Req.Create(ctx, other, input(right)); results <- err }()
+			go func() { <-start; _, err := f.Req.Create(ctx, f.LecturerID, input(right)); results <- err }()
 			close(start)
 			success := 0
 			for i := 0; i < 2; i++ {

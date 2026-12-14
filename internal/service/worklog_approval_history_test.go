@@ -1,8 +1,35 @@
 package service
 
 import (
+	"errors"
 	"testing"
+
+	"github.com/google/uuid"
 )
+
+func TestListApprovalHistory_CoTeachersAndStaffSeeTheSameDecision(t *testing.T) {
+	f := newFixture(t, fixtureOpts{})
+	co := f.insertUser("lecturer", "co-teacher")
+	outsider := f.insertUser("lecturer", "outsider")
+	f.exec(`INSERT INTO teaching_lecturers(teaching_course_id,lecturer_id,is_primary) VALUES($1,$2,false)`, f.CourseID, co)
+	f.mustUpsert(f.entry(day(10), "09:00", "11:00", 2))
+	f.exec(`UPDATE work_logs SET status='submitted', submitted_at=now() WHERE assignment_id=$1`, f.AssignmentID)
+	if err := f.Svc.ApproveMany(f.ctx, f.LecturerID, []uuid.UUID{f.AssignmentID}, "", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, viewer := range []uuid.UUID{f.LecturerID, co, f.StaffID} {
+		entries, err := f.Svc.ListApprovalHistory(f.ctx, viewer, f.CourseID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].ActorName == "" || len(entries[0].Rows) != 1 || entries[0].Rows[0].Hours != 2 {
+			t.Fatalf("viewer %s cannot inspect the co-teacher decision: %+v", viewer, entries)
+		}
+	}
+	if _, err := f.Svc.ListApprovalHistory(f.ctx, outsider, f.CourseID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("outsider: %v", err)
+	}
+}
 
 // ListApprovalHistory used to filter WHERE al.actor_id = $1 (the viewer's own
 // actions only), so a lecturer had no way to see that staff/admin had
@@ -22,7 +49,7 @@ func TestListApprovalHistory_ShowsActionsTakenByStaffNotJustTheViewer(t *testing
 		t.Fatalf("Submit: %v", err)
 	}
 	// StaffID approves, NOT the lecturer.
-	if err := f.Svc.Approve(f.ctx, f.StaffID, f.AssignmentID, "", true); err != nil {
+	if err := f.Svc.Approve(f.ctx, f.StaffID, f.AssignmentID, "", true, "เจ้าหน้าที่ตรวจสอบและอนุมัติแทน"); err != nil {
 		t.Fatalf("Approve (by staff): %v", err)
 	}
 

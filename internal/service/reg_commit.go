@@ -89,8 +89,8 @@ func (s *TeachingService) CommitREGReview(ctx context.Context, actor, term uuid.
 		if _, err = tx.Exec(ctx, `INSERT INTO teaching_courses(id,term_id,code,name_th,name_en,level,credits,lecture_hrs,lab_hrs,self_hrs,created_by,reg_source) VALUES($1,$2,$3,$4,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)`, id, term, c.Code, c.Name, c.Level, cr, l, p, ss, actor, regSourceData(byCode[c.Code], c)); err != nil {
 			return nil, err
 		}
-		for i, lid := range c.LecturerIDs {
-			if _, err = tx.Exec(ctx, `INSERT INTO teaching_lecturers(teaching_course_id,lecturer_id,is_primary) VALUES($1,$2,$3)`, id, lid, i == 0); err != nil {
+		for _, lid := range c.LecturerIDs {
+			if _, err = tx.Exec(ctx, `INSERT INTO teaching_lecturers(teaching_course_id,lecturer_id,is_primary) VALUES($1,$2,$3)`, id, lid, lid == c.PrimaryLecturerID); err != nil {
 				return nil, err
 			}
 		}

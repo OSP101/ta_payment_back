@@ -88,7 +88,7 @@ func TestReplaceLecturers_SwapsOwnership(t *testing.T) {
 	svc := newTeachingSvc(t, f)
 
 	newLecturer := f.insertUser("lecturer", "new")
-	if err := svc.ReplaceLecturers(f.ctx, f.StaffID, f.CourseID, []uuid.UUID{newLecturer}, newLecturer); err != nil {
+	if err := svc.ReplaceLecturers(f.ctx, f.StaffID, f.CourseID, []uuid.UUID{newLecturer}, newLecturer, "เปลี่ยนผู้รับผิดชอบตามที่คณะกำหนด"); err != nil {
 		t.Fatalf("replace: %v", err)
 	}
 
@@ -131,7 +131,7 @@ func TestReplaceLecturers_UnmatchedImportCourseBecomesVisible(t *testing.T) {
 		t.Fatal("setup: course should have no lecturer yet")
 	}
 
-	if err := svc.ReplaceLecturers(f.ctx, f.StaffID, f.CourseID, []uuid.UUID{f.LecturerID}, f.LecturerID); err != nil {
+	if err := svc.ReplaceLecturers(f.ctx, f.StaffID, f.CourseID, []uuid.UUID{f.LecturerID}, f.LecturerID, "เปลี่ยนผู้รับผิดชอบตามที่คณะกำหนด"); err != nil {
 		t.Fatalf("attach lecturer to unmatched course: %v", err)
 	}
 	if owns, err := lecturerOwnsCourse(f.ctx, f.Pool, f.LecturerID, f.CourseID); err != nil {
@@ -146,7 +146,7 @@ func TestReplaceLecturers_AuditCarriesBeforeAndAfter(t *testing.T) {
 	svc := newTeachingSvc(t, f)
 
 	newLecturer := f.insertUser("lecturer", "new")
-	if err := svc.ReplaceLecturers(f.ctx, f.StaffID, f.CourseID, []uuid.UUID{newLecturer}, newLecturer); err != nil {
+	if err := svc.ReplaceLecturers(f.ctx, f.StaffID, f.CourseID, []uuid.UUID{newLecturer}, newLecturer, "เปลี่ยนผู้รับผิดชอบตามที่คณะกำหนด"); err != nil {
 		t.Fatalf("replace: %v", err)
 	}
 
@@ -171,7 +171,7 @@ func TestReplaceLecturers_MultipleWithExplicitPrimary(t *testing.T) {
 
 	a := f.insertUser("lecturer", "a")
 	b := f.insertUser("lecturer", "b")
-	if err := svc.ReplaceLecturers(f.ctx, f.StaffID, f.CourseID, []uuid.UUID{a, b}, b); err != nil {
+	if err := svc.ReplaceLecturers(f.ctx, f.StaffID, f.CourseID, []uuid.UUID{a, b}, b, "เปลี่ยนผู้รับผิดชอบตามที่คณะกำหนด"); err != nil {
 		t.Fatalf("replace: %v", err)
 	}
 	tc, err := svc.Get(f.ctx, f.CourseID)

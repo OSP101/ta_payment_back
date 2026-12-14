@@ -643,6 +643,10 @@ func (h *TeachingHandler) Get(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	out.CanManageTA, err = h.Svc.Teaching.CanManageTA(c.Context(), UserID(c), id)
+	if err != nil {
+		return err
+	}
 	return c.JSON(out)
 }
 
@@ -870,11 +874,12 @@ func (h *TeachingHandler) ReplaceLecturers(c *fiber.Ctx) error {
 	body := struct {
 		LecturerIDs []uuid.UUID `json:"lecturer_ids" validate:"required,min=1,dive,required"`
 		PrimaryID   uuid.UUID   `json:"primary_id" validate:"required"`
+		Reason      string      `json:"reason"`
 	}{}
 	if err := Bind(c, &body); err != nil {
 		return err
 	}
-	if err := h.Svc.Teaching.ReplaceLecturers(c.Context(), UserID(c), id, body.LecturerIDs, body.PrimaryID); err != nil {
+	if err := h.Svc.Teaching.ReplaceLecturers(c.Context(), UserID(c), id, body.LecturerIDs, body.PrimaryID, body.Reason); err != nil {
 		return err
 	}
 	return c.JSON(fiber.Map{"ok": true})
@@ -2357,10 +2362,11 @@ func (h *WorkLogHandler) Approve(c *fiber.Ctx) error {
 	// WorkLog.Approve's own validateYearMonth.
 	var body struct {
 		YearMonth string `json:"year_month"`
+		Reason    string `json:"reason"`
 	}
 	_ = c.BodyParser(&body)
 	privileged := rbac.Has(Roles(c), rbac.RoleAdmin, rbac.RoleStaff)
-	if err := h.Svc.WorkLog.Approve(c.Context(), UserID(c), id, body.YearMonth, privileged); err != nil {
+	if err := h.Svc.WorkLog.Approve(c.Context(), UserID(c), id, body.YearMonth, privileged, body.Reason); err != nil {
 		return err
 	}
 	return c.JSON(fiber.Map{"ok": true})
@@ -2374,6 +2380,7 @@ func (h *WorkLogHandler) ApproveBatch(c *fiber.Ctx) error {
 	var body struct {
 		AssignmentIDs []string `json:"assignment_ids" validate:"required,min=1,dive,uuid4"`
 		YearMonth     string   `json:"year_month" validate:"omitempty,datetime=2006-01"`
+		Reason        string   `json:"reason"`
 	}
 	if err := Bind(c, &body); err != nil {
 		return err
@@ -2396,7 +2403,7 @@ func (h *WorkLogHandler) ApproveBatch(c *fiber.Ctx) error {
 		ids = append(ids, id)
 	}
 	privileged := rbac.Has(Roles(c), rbac.RoleAdmin, rbac.RoleStaff)
-	if err := h.Svc.WorkLog.ApproveMany(c.Context(), UserID(c), ids, body.YearMonth, privileged); err != nil {
+	if err := h.Svc.WorkLog.ApproveMany(c.Context(), UserID(c), ids, body.YearMonth, privileged, body.Reason); err != nil {
 		return err
 	}
 	return c.JSON(fiber.Map{"ok": true})

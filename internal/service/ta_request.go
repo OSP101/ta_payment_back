@@ -156,6 +156,16 @@ func (s *TARequestService) Create(ctx context.Context, lecturerID uuid.UUID, in 
 // only the audit actor and ta_requests.submitted_by say who pressed send, and
 // the lecturer is told it was filed for them.
 func (s *TARequestService) CreateOnBehalf(ctx context.Context, actor, lecturerID uuid.UUID, in CreateTARequestInput) (*CreateResult, error) {
+	teaches, err := lecturerOwnsCourse(ctx, s.pool, lecturerID, in.TeachingCourseID)
+	if err != nil {
+		return nil, err
+	}
+	if !teaches {
+		return nil, Invalid("อาจารย์ที่เลือกไม่ได้เป็นผู้สอนของรายวิชานี้")
+	}
+	if err := assertPrimaryTAManager(ctx, s.pool, lecturerID, in.TeachingCourseID); err != nil {
+		return nil, err
+	}
 	res, err := s.create(ctx, actor, lecturerID, in)
 	if err != nil {
 		return nil, err
@@ -168,7 +178,8 @@ func (s *TARequestService) create(ctx context.Context, actor, lecturerID uuid.UU
 	return s.createOrEdit(ctx, actor, lecturerID, in, uuid.Nil)
 }
 
-// EditInput returns only the caller's own request in the form's input shape.
+// EditInput returns the primary lecturer's course request in the form's input shape,
+// including requests filed by a former primary.
 func (s *TARequestService) EditInput(ctx context.Context, actor, reqID uuid.UUID) (*CreateTARequestInput, error) {
 	return s.editInput(ctx, actor, reqID, false)
 }
@@ -187,8 +198,10 @@ func (s *TARequestService) editInput(ctx context.Context, actor, reqID uuid.UUID
 		}
 		return nil, err
 	}
-	if owner != actor && !privileged {
-		return nil, Forbidden("คุณไม่ใช่เจ้าของคำขอนี้")
+	if !privileged {
+		if err := assertPrimaryTAManager(ctx, s.pool, actor, in.TeachingCourseID); err != nil {
+			return nil, err
+		}
 	}
 	rows, err := s.pool.Query(ctx, `SELECT a.ta_id, a.level::text, array_agg(a.section_id ORDER BY a.section_id), jsonb_agg(jsonb_build_object('section_id',a.section_id,'workload',COALESCE(to_jsonb(w),'{}'::jsonb)) ORDER BY a.section_id) FROM ta_request_assignments a LEFT JOIN ta_workload_forms w ON w.assignment_id=a.id WHERE a.request_id=$1 GROUP BY a.ta_id,a.level`, reqID)
 	if err != nil {
@@ -243,7 +256,7 @@ func (s *TARequestService) createOrEdit(ctx context.Context, actor, lecturerID u
 			}
 			return nil, err
 		}
-		if owner != lecturerID {
+		if owner != lecturerID && actor != lecturerID {
 			return nil, Forbidden("คุณไม่ใช่เจ้าของคำขอนี้")
 		}
 		if course != in.TeachingCourseID {
@@ -264,6 +277,15 @@ func (s *TARequestService) createOrEdit(ctx context.Context, actor, lecturerID u
 		return nil, errors.New("ต้องระบุรายชื่อ TA อย่างน้อย 1 คน")
 	}
 
+	privileged, err := isPrivileged(ctx, s.pool, actor)
+	if err != nil {
+		return nil, err
+	}
+	if !privileged {
+		if err := assertPrimaryTAManager(ctx, s.pool, actor, in.TeachingCourseID); err != nil {
+			return nil, err
+		}
+	}
 	// The lecturer must actually teach this course.
 	var teaches bool
 	if err := s.pool.QueryRow(ctx, `
@@ -322,7 +344,7 @@ func (s *TARequestService) createOrEdit(ctx context.Context, actor, lecturerID u
 	// payout will be delayed.
 	var windowID *uuid.UUID
 	var isLate bool
-	err := s.pool.QueryRow(ctx, `
+	err = s.pool.QueryRow(ctx, `
 		SELECT w.id, (NOW() > w.closes_at) AS is_late
 		FROM ta_request_windows w
 		WHERE w.term_id = $1
@@ -512,6 +534,14 @@ func (s *TARequestService) createOrEdit(ctx context.Context, actor, lecturerID u
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockTACourseAuthority(ctx, tx, actor, in.TeachingCourseID, privileged); err != nil {
+		return nil, err
+	}
+	if editID == uuid.Nil {
+		if err := assertPrimaryTAManager(ctx, tx, lecturerID, in.TeachingCourseID); err != nil {
+			return nil, err
+		}
+	}
 	if err := lockTermRequests(ctx, tx, termID); err != nil {
 		return nil, err
 	}
@@ -545,7 +575,7 @@ func (s *TARequestService) createOrEdit(ctx context.Context, actor, lecturerID u
 		if err := tx.QueryRow(ctx, `SELECT lecturer_id, status::text FROM ta_requests WHERE id=$1 FOR UPDATE`, editID).Scan(&owner, &status); err != nil {
 			return nil, err
 		}
-		if owner != lecturerID {
+		if owner != lecturerID && actor != lecturerID {
 			return nil, Forbidden("คุณไม่ใช่เจ้าของคำขอนี้")
 		}
 		if !cancellableStatuses[status] {
@@ -951,8 +981,6 @@ func (s *TARequestService) cancel(ctx context.Context, actor uuid.UUID, privileg
 	}
 	if privileged {
 		lecturerID = owner
-	} else if owner != lecturerID {
-		return Forbidden("คุณไม่ใช่เจ้าของคำขอนี้ จึงยกเลิกไม่ได้")
 	}
 	// ...and must still teach the course: a lecturer taken off it could
 	// otherwise drop the TAs of a course that is no longer theirs.
@@ -965,6 +993,15 @@ func (s *TARequestService) cancel(ctx context.Context, actor uuid.UUID, privileg
 	}
 	if !teaches && !privileged {
 		return errors.New("คุณไม่ได้เป็นอาจารย์ผู้สอนรายวิชานี้แล้ว จึงยกเลิกคำขอไม่ได้ กรุณาติดต่อเจ้าหน้าที่")
+	}
+	if !privileged {
+		var courseID uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT teaching_course_id FROM ta_requests WHERE id=$1`, reqID).Scan(&courseID); err != nil {
+			return err
+		}
+		if err := lockTACourseAuthority(ctx, tx, actor, courseID, false); err != nil {
+			return err
+		}
 	}
 	if !cancellableStatuses[status] {
 		label := statusLabelTH[status]
@@ -2568,6 +2605,7 @@ func (s *TARequestService) courseLabel(ctx context.Context, courseID uuid.UUID) 
 }
 
 type TARequestSummary struct {
+	LecturerID       uuid.UUID       `json:"lecturer_id"`
 	ID               uuid.UUID       `json:"id"`
 	Code             string          `json:"course_code"`
 	NameTH           string          `json:"course_name"`
@@ -2644,7 +2682,7 @@ const requestSummarySelect = `
 	       COALESCE((SELECT string_agg(DISTINCT tu.first_name || ' ' || tu.last_name, ', ')
 	                 FROM ta_request_assignments ta JOIN users tu ON tu.id = ta.ta_id
 	                 WHERE ta.request_id = r.id), ''),
-	       r.batch_id, ` + requestEditBlockReasonsSQL + `
+	       r.batch_id, r.lecturer_id, ` + requestEditBlockReasonsSQL + `
 	FROM ta_requests r
 	JOIN teaching_courses tc ON tc.id = r.teaching_course_id
 	JOIN academic_terms at ON at.id = tc.term_id
@@ -2656,7 +2694,7 @@ func scanRequestSummaries(rows pgx.Rows) ([]TARequestSummary, error) {
 	for rows.Next() {
 		var t TARequestSummary
 		var checksRaw []byte
-		if err := rows.Scan(&t.ID, &t.Code, &t.NameTH, &t.Status, &t.SubmittedAt, &t.DecidedAt, &t.DecidedBy, &t.RejectReason, &t.TeachingCourseID, &t.LecturerName, &t.TACount, &t.TermID, &t.AcademicYear, &t.Semester, &t.IsLate, &checksRaw, &t.TrimmedCount, &t.DroppedCount, &t.CanCancel, &t.CanStaffEdit, &t.AppointmentIssued, &t.SubmittedByName, &t.TANames, &t.BatchID, &t.EditBlockReasons); err != nil {
+		if err := rows.Scan(&t.ID, &t.Code, &t.NameTH, &t.Status, &t.SubmittedAt, &t.DecidedAt, &t.DecidedBy, &t.RejectReason, &t.TeachingCourseID, &t.LecturerName, &t.TACount, &t.TermID, &t.AcademicYear, &t.Semester, &t.IsLate, &checksRaw, &t.TrimmedCount, &t.DroppedCount, &t.CanCancel, &t.CanStaffEdit, &t.AppointmentIssued, &t.SubmittedByName, &t.TANames, &t.BatchID, &t.LecturerID, &t.EditBlockReasons); err != nil {
 			return nil, err
 		}
 		if len(checksRaw) > 0 {
@@ -2670,13 +2708,43 @@ func scanRequestSummaries(rows pgx.Rows) ([]TARequestSummary, error) {
 	return out, rows.Err()
 }
 
+// ListForLecturer shows the course's shared requests to every current teacher.
+// Only the current primary is offered edit/cancel actions, including requests
+// filed by a former primary. Co-teachers share the read-only list.
 func (s *TARequestService) ListForLecturer(ctx context.Context, lecturerID uuid.UUID) ([]TARequestSummary, error) {
 	rows, err := s.pool.Query(ctx,
-		requestSummarySelect+` WHERE r.lecturer_id = $1 ORDER BY COALESCE(r.submitted_at, r.created_at) DESC`, lecturerID)
+		requestSummarySelect+` WHERE EXISTS (
+   SELECT 1 FROM teaching_lecturers tl
+   WHERE tl.teaching_course_id = r.teaching_course_id AND tl.lecturer_id = $1
+  ) ORDER BY COALESCE(r.submitted_at, r.created_at) DESC`, lecturerID)
 	if err != nil {
 		return nil, err
 	}
-	return scanRequestSummaries(rows)
+	out, err := scanRequestSummaries(rows)
+	if err != nil {
+		return nil, err
+	}
+	primaryRows, err := s.pool.Query(ctx, `SELECT teaching_course_id FROM teaching_lecturers t WHERE lecturer_id=$1 AND is_primary AND (SELECT count(*) FROM teaching_lecturers p WHERE p.teaching_course_id=t.teaching_course_id AND p.is_primary)=1`, lecturerID)
+	if err != nil {
+		return nil, err
+	}
+	defer primaryRows.Close()
+	primary := map[uuid.UUID]bool{}
+	for primaryRows.Next() {
+		var id uuid.UUID
+		if err := primaryRows.Scan(&id); err != nil {
+			return nil, err
+		}
+		primary[id] = true
+	}
+	if err := primaryRows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].CanCancel = out[i].CanCancel && primary[out[i].TeachingCourseID]
+	}
+
+	return out, nil
 }
 
 func (s *TARequestService) ListPending(ctx context.Context) ([]TARequestSummary, error) {
@@ -2773,7 +2841,7 @@ func (s *TARequestService) Detail(ctx context.Context, reqID uuid.UUID) (*TARequ
 		       COALESCE((SELECT string_agg(DISTINCT tu.first_name || ' ' || tu.last_name, ', ')
 		                 FROM ta_request_assignments ta JOIN users tu ON tu.id = ta.ta_id
 		                 WHERE ta.request_id = r.id), ''),
-		       r.batch_id, `+requestEditBlockReasonsSQL+`
+		       r.batch_id, r.lecturer_id, `+requestEditBlockReasonsSQL+`
 		FROM ta_requests r
 		JOIN teaching_courses tc ON tc.id = r.teaching_course_id
 		JOIN academic_terms at ON at.id = tc.term_id
@@ -2783,7 +2851,7 @@ func (s *TARequestService) Detail(ctx context.Context, reqID uuid.UUID) (*TARequ
 		&d.TeachingCourseID, &d.LecturerName, &d.TACount,
 		&d.TermID, &d.AcademicYear, &d.Semester,
 		&checksRaw, &d.ReimburseScope,
-		&d.IsLate, &d.TrimmedCount, &d.DroppedCount, &d.CanCancel, &d.CanStaffEdit, &d.AppointmentIssued, &d.SubmittedByName, &d.TANames, &d.BatchID, &d.EditBlockReasons)
+		&d.IsLate, &d.TrimmedCount, &d.DroppedCount, &d.CanCancel, &d.CanStaffEdit, &d.AppointmentIssued, &d.SubmittedByName, &d.TANames, &d.BatchID, &d.LecturerID, &d.EditBlockReasons)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, NotFound("ไม่พบคำขอนี้")

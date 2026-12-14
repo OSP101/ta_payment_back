@@ -974,6 +974,12 @@ func (s *ExportService) SettlementForViewer(
 		CanChangeMode:  true,
 		ReexportMonths: exported,
 	}
+	if !privileged {
+		view.CanChangeMode, err = primaryLecturerOwnsCourse(ctx, s.pool, actor, courseID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	switch {
 	case len(sent) > 0:
 		view.CanChangeMode, view.LockReason, view.LockedMonths = false, "finance_sent", sent
@@ -1031,15 +1037,8 @@ func (s *ExportService) SetSettlementMode(
 		return Invalid("รูปแบบการแบ่งงบไม่ถูกต้อง")
 	}
 	if !privileged {
-		var teaches bool
-		if err := s.pool.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM teaching_lecturers
-			                WHERE teaching_course_id = $1 AND lecturer_id = $2)`,
-			courseID, actor).Scan(&teaches); err != nil {
+		if err := assertPrimaryTAManager(ctx, s.pool, actor, courseID); err != nil {
 			return err
-		}
-		if !teaches {
-			return ErrForbidden
 		}
 	}
 

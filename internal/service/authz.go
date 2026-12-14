@@ -30,6 +30,48 @@ func lecturerOwnsCourse(ctx context.Context, pool *pgxpool.Pool, actor, tcID uui
 	return ok, err
 }
 
+// Teaching membership grants read access. TA decisions belong to exactly one
+// primary lecturer; malformed or unassigned rosters fail closed.
+func primaryLecturerOwnsCourse(ctx context.Context, q querier, actor, tcID uuid.UUID) (bool, error) {
+	var ok bool
+	err := q.QueryRow(ctx, `SELECT COUNT(*)=1 AND COALESCE(bool_or(lecturer_id=$2),false)
+		FROM teaching_lecturers WHERE teaching_course_id=$1 AND is_primary`, tcID, actor).Scan(&ok)
+	return ok, err
+}
+
+func (s *TeachingService) CanManageTA(ctx context.Context, actor, tcID uuid.UUID) (bool, error) {
+	privileged, err := isPrivileged(ctx, s.pool, actor)
+	if err != nil || privileged {
+		return privileged, err
+	}
+	return primaryLecturerOwnsCourse(ctx, s.pool, actor, tcID)
+}
+
+func assertPrimaryTAManager(ctx context.Context, q querier, actor, tcID uuid.UUID) error {
+	ok, err := primaryLecturerOwnsCourse(ctx, q, actor, tcID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return Forbidden("เฉพาะอาจารย์ผู้รับผิดชอบหลักเท่านั้นที่จัดการคำขอ TA และอนุมัติบันทึกเวลาได้ กรุณาติดต่อเจ้าหน้าที่หากต้องเปลี่ยนผู้รับผิดชอบ")
+	}
+	return nil
+}
+
+// Hold the roster's parent lock through a decision. A staff transfer takes
+// FOR UPDATE on this row, so an old primary cannot approve after that transfer
+// commits merely because their HTTP request passed its first check earlier.
+func lockTACourseAuthority(ctx context.Context, tx pgx.Tx, actor, tcID uuid.UUID, privileged bool) error {
+	var id uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT id FROM teaching_courses WHERE id=$1 FOR SHARE`, tcID).Scan(&id); err != nil {
+		return err
+	}
+	if !privileged {
+		return assertPrimaryTAManager(ctx, tx, actor, tcID)
+	}
+	return nil
+}
+
 // taHasApprovedAssignment reports whether the TA holds at least one approved
 // assignment in the teaching course. The monthly submission workflow uses this
 // to refuse status rows for arbitrary (TA × course) pairs.
@@ -277,8 +319,8 @@ func loadAssignmentContext(ctx context.Context, pool *pgxpool.Pool, assignmentID
 // lecturer role.
 //
 // A teaching_lecturers row is authority, not a label — it is what
-// lecturerOwnsCourse reads to let someone approve a course's worklogs and see
-// its budget, and what the course-scoped notifications fan out to. The three
+// lecturerOwnsCourse reads to grant access to a course's worklogs and budget.
+// TA decisions additionally require its unique primary lecturer. The three
 // writers of this table used to disagree: ReplaceLecturers checked, Create and
 // the course-code merge trusted the client's list as given. One helper keeps a
 // fourth writer from quietly disagreeing again.
@@ -302,4 +344,22 @@ func assertActiveLecturers(ctx context.Context, q querier, ids []uuid.UUID) erro
 		return Invalid("รายชื่อมีบัญชีที่ไม่ใช่อาจารย์ที่ใช้งานอยู่ปะปนอยู่")
 	}
 	return nil
+}
+
+// Only the designated approver receives a request to approve pending hours.
+func coursePrimaryLecturerIDs(ctx context.Context, pool *pgxpool.Pool, tcID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := pool.Query(ctx, `SELECT lecturer_id FROM teaching_lecturers WHERE teaching_course_id=$1 AND is_primary AND (SELECT count(*) FROM teaching_lecturers WHERE teaching_course_id=$1 AND is_primary)=1`, tcID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }

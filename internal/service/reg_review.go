@@ -39,6 +39,7 @@ type REGIssue struct {
 	Message   string `json:"message"`
 }
 type REGCourse struct {
+	PrimaryLecturerID     uuid.UUID    `json:"primary_lecturer_id"`
 	SourceFormat          string       `json:"source_format,omitempty"`
 	SourceHeaders         []string     `json:"source_headers,omitempty"`
 	SourceCells           []string     `json:"source_cells"`
@@ -530,6 +531,13 @@ func (s *TeachingService) prepareREGReview(ctx context.Context, term uuid.UUID, 
 				c.SkipReason = "มีรายวิชาในระบบแล้ว เก็บข้อมูลเดิม"
 			}
 		}
+		// Roster corrections can remove the previous primary. Zero or one
+		// lecturer is unambiguous; multiple lecturers always need a valid choice.
+		if len(c.LecturerIDs) == 0 {
+			c.PrimaryLecturerID = uuid.Nil
+		} else if len(c.LecturerIDs) == 1 {
+			c.PrimaryLecturerID = c.LecturerIDs[0]
+		}
 		c.LecturerMatchVerified = trustedREGSourceLecturers(c.OfficerRaw, matched, unmatched) && sameREGOrderedLecturers(c.LecturerIDs, matched)
 		if c.LecturerMatchVerified {
 			trustedLecturers[c.Code] = matched
@@ -583,6 +591,16 @@ func (s *TeachingService) prepareREGReview(ctx context.Context, term uuid.UUID, 
 	for _, c := range r.Courses {
 		if c.Skip {
 			continue
+		}
+		primaryFound := c.MergeInto != "" || (len(c.LecturerIDs) == 0 && c.PrimaryLecturerID == uuid.Nil)
+		for _, id := range c.LecturerIDs {
+			if id == c.PrimaryLecturerID {
+				primaryFound = true
+			}
+		}
+		if !primaryFound {
+			regIssue(r, c.Code, "", "primary_lecturer", "error", "กรุณาเลือกอาจารย์ผู้รับผิดชอบหลัก 1 คนสำหรับจัดการคำขอ TA และอนุมัติบันทึกเวลา", c.PrimaryLecturerID)
+			r.Ready = false
 		}
 		seen := map[uuid.UUID]bool{}
 		for _, id := range c.LecturerIDs {

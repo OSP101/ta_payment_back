@@ -163,7 +163,8 @@ func (s *TARequestService) sendNotices(ctx context.Context, w noticeWindow, kind
 		  FROM teaching_lecturers tl
 		  JOIN teaching_courses tc ON tc.id = tl.teaching_course_id AND tc.term_id = $1
 		  JOIN users u ON u.id = tl.lecturer_id AND u.is_active AND u.deleted_at IS NULL
-		 WHERE NOT EXISTS (SELECT 1 FROM ta_window_notices n
+		 WHERE tl.is_primary AND (SELECT count(*) FROM teaching_lecturers p WHERE p.teaching_course_id=tc.id AND p.is_primary)=1
+ AND NOT EXISTS (SELECT 1 FROM ta_window_notices n
 		                    WHERE n.window_id = $2 AND n.lecturer_id = tl.lecturer_id AND n.kind = $3)
 		   AND ($4::uuid[] IS NULL OR tl.lecturer_id = ANY($4))`
 	args := []any{w.termID, w.id, kind, only}

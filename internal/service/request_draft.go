@@ -63,11 +63,18 @@ func (s *ExportService) SaveRequestDraft(ctx context.Context, actor, courseID uu
 	if err := s.lecturerTeaches(ctx, actor, courseID); err != nil {
 		return nil, err
 	}
+	canManage, err := (&TeachingService{pool: s.pool}).CanManageTA(ctx, actor, courseID)
+	if err != nil {
+		return nil, err
+	}
+	if !canManage {
+		return nil, ErrForbidden
+	}
 	if len(payload) == 0 || len(payload) > maxRequestDraftBytes || !json.Valid(payload) {
 		return nil, Invalid("ข้อมูลร่างไม่ถูกต้อง")
 	}
 	d := &RequestDraft{Payload: payload}
-	err := s.pool.QueryRow(ctx, `
+	err = s.pool.QueryRow(ctx, `
 		INSERT INTO ta_request_drafts (user_id, teaching_course_id, payload, updated_at)
 		VALUES ($1, $2, $3, now())
 		ON CONFLICT (user_id, teaching_course_id)
@@ -81,7 +88,14 @@ func (s *ExportService) SaveRequestDraft(ctx context.Context, actor, courseID uu
 
 // DeleteRequestDraft drops the caller's draft (after a submit, or on request).
 func (s *ExportService) DeleteRequestDraft(ctx context.Context, actor, courseID uuid.UUID) error {
-	_, err := s.pool.Exec(ctx,
+	canManage, err := (&TeachingService{pool: s.pool}).CanManageTA(ctx, actor, courseID)
+	if err != nil {
+		return err
+	}
+	if !canManage {
+		return ErrForbidden
+	}
+	_, err = s.pool.Exec(ctx,
 		`DELETE FROM ta_request_drafts WHERE user_id = $1 AND teaching_course_id = $2`, actor, courseID)
 	return err
 }

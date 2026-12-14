@@ -139,7 +139,7 @@ func (s *WorkLogService) reviewCorrectionTarget(ctx context.Context, actor uuid.
 		return nil, nil, err
 	}
 	if !privileged {
-		owns, err := lecturerOwnsCourse(ctx, s.pool, actor, ac.TeachingCourseID)
+		owns, err := primaryLecturerOwnsCourse(ctx, s.pool, actor, ac.TeachingCourseID)
 		if err != nil {
 			return nil, nil, err
 		}
