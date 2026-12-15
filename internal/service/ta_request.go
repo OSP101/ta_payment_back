@@ -143,8 +143,8 @@ type SectionWorkload struct {
 // Create runs input integrity checks upfront and then auto-decides the
 // request atomically inside a single tx. Structural failures (unknown TA,
 // wrong section, negative workload, etc.) return an error and never persist a
-// row; business-rule failures (docs not approved, 3-course cap, time
-// conflicts) persist as a 'rejected' row so the staff accordion can display
+// row. Missing approved documents or timetables leave the request submitted;
+// other business-rule failures persist as a rejected row so staff can display
 // the checklist that produced the verdict.
 func (s *TARequestService) Create(ctx context.Context, lecturerID uuid.UUID, in CreateTARequestInput) (*CreateResult, error) {
 	return s.create(ctx, lecturerID, lecturerID, in)
@@ -721,46 +721,22 @@ func (s *TARequestService) createOrEdit(ctx context.Context, actor, lecturerID u
 }
 
 // decideNew judges one freshly inserted request inside the submission's tx.
-// It leaves the request resting in 'submitted' when its TA has no timetable
-// yet, and otherwise decides it exactly as tryFinalize does. Notices are
+// It leaves the request resting in 'submitted' until its TA has approved documents
+// and a ready timetable, and otherwise decides it exactly as tryFinalize does. Notices are
 // returned for the caller to send after commit.
 func (s *TARequestService) decideNew(ctx context.Context, tx pgx.Tx, actor, rid, termID uuid.UUID, auditIn CreateTARequestInput) (*CreateResult, map[uuid.UUID][]string, error) {
-	// Case 1: the TA has not filed a timetable, so there is nothing to judge
-	// yet. The row RESTS in 'submitted' — which already means "handed in, not
-	// yet judged" — and ReevaluateForTA finishes it the moment the timetable
-	// arrives. The quota these assignments reserve is held throughout, which is
-	// the point: submitting books the slot.
-	waiting, err := tasMissingSchedule(ctx, tx, rid, termID)
+	checksPending, err := pendingTAReadiness(ctx, tx, rid, termID)
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(waiting) > 0 {
-		checks := []DecisionCheck{{
-			Rule:    "schedule",
-			Passed:  false,
-			Warning: true,
-			Message: fmt.Sprintf(
-				"รอตารางเรียนของ %s ระบบจะตัดสินให้อัตโนมัติเมื่อบันทึกตารางเรียนแล้ว "+
-					"หากคาบใดตรงกับตารางเรียน คาบนั้นจะถูกตัดออก",
-				strings.Join(waiting, ", ")),
-		}}
-		checksJSON, err := json.Marshal(checks)
-		if err != nil {
+	if len(checksPending) > 0 {
+		if err := savePendingReadiness(ctx, tx, rid, checksPending); err != nil {
 			return nil, nil, err
 		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE ta_requests SET decision_checks = $1::jsonb, updated_at = clock_timestamp() WHERE id = $2`,
-			checksJSON, rid); err != nil {
+		if err := s.aud.LogTx(ctx, tx, audit.Entry{ActorID: &actor, Action: "ta_request.pending_readiness", Entity: "ta_request", EntityID: rid.String(), After: auditIn}); err != nil {
 			return nil, nil, err
 		}
-		if err := s.aud.LogTx(ctx, tx, audit.Entry{
-			ActorID: &actor, Action: "ta_request.pending_schedule",
-			Entity: "ta_request", EntityID: rid.String(),
-			Note: strings.Join(waiting, ", "), After: auditIn,
-		}); err != nil {
-			return nil, nil, err
-		}
-		return &CreateResult{ID: rid, Status: "submitted", Checks: checks}, nil, nil
+		return &CreateResult{ID: rid, Status: "submitted", Checks: checksPending}, nil, nil
 	}
 
 	// The TA has a timetable, so the clash verdict is knowable now. Decide it
@@ -2425,13 +2401,12 @@ func (s *TARequestService) autoDecide(ctx context.Context, tx pgx.Tx, reqID uuid
 		// Docs and schedule are evaluated INDEPENDENTLY so a docs failure can no
 		// longer fake a schedule pass (previously the helper short-circuited on
 		// docs, marking schedule green even for a TA with no schedule at all, and
-		// the request auto-approved because docs is only a warning). Docs stays a
-		// warning (staff sees it, payout gates catch it at export); schedule is
-		// blocking.
+		// the request auto-approved because docs was only a warning). Docs is a
+		// blocking prerequisite, just like the timetable.
 		if err := s.checkTADocs(ctx, tx, t.id, t.name); err != nil {
-			addWarn("docs", t.name, "", err.Error(), false)
+			add("docs", t.name, "", err.Error(), false)
 		} else {
-			addWarn("docs", t.name, fmt.Sprintf("%s เอกสารครบและได้รับการอนุมัติ", t.name), "", true)
+			add("docs", t.name, fmt.Sprintf("%s เอกสารครบและได้รับการอนุมัติ", t.name), "", true)
 		}
 		if t.level != "master" && t.level != "phd" {
 			if err := s.checkTASchedule(ctx, tx, t.id, termID, t.name); err != nil {

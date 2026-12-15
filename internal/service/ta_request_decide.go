@@ -850,14 +850,6 @@ func (s *TARequestService) tryFinalize(ctx context.Context, reqID, termID uuid.U
 // (SplitLegacyRequests): onlyApprovals keeps every notice back unless the
 // verdict is an approval, so a TA rejected once is not told again.
 func (s *TARequestService) finalize(ctx context.Context, reqID, termID uuid.UUID, onlyApprovals bool) error {
-	missing, err := tasMissingSchedule(ctx, s.pool, reqID, termID)
-	if err != nil {
-		return err
-	}
-	if len(missing) > 0 {
-		return nil // still waiting on someone else
-	}
-
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -878,17 +870,20 @@ func (s *TARequestService) finalize(ctx context.Context, reqID, termID uuid.UUID
 		return nil
 	}
 
-	missing, err = tasMissingSchedule(ctx, tx, reqID, termID)
-	if err != nil {
-		return err
-	}
-	if len(missing) > 0 {
-		return nil
-	}
-
 	if err := lockRequestTAs(ctx, tx, reqID); err != nil {
 		return err
 	}
+	pending, err := pendingTAReadiness(ctx, tx, reqID, termID)
+	if err != nil {
+		return err
+	}
+	if len(pending) > 0 {
+		if err := savePendingReadiness(ctx, tx, reqID, pending); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+
 	notices, err := s.applyClashOutcome(ctx, tx, reqID)
 	if err != nil {
 		return err

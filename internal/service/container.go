@@ -83,7 +83,7 @@ func NewContainer(pool *pgxpool.Pool, store storage.Store, mailer *mail.Mailer, 
 		log.Printf("WARNING: CLAMAV_ADDR is not set — uploaded documents are NOT virus-scanned")
 	}
 	c.AV = av
-	c.Docs = &DocsService{pool: pool, aud: auditor, store: store, av: av, pii: piiCipher, notify: c.Notify}
+	c.Docs = &DocsService{requests: c.TARequest, pool: pool, aud: auditor, store: store, av: av, pii: piiCipher, notify: c.Notify}
 	// Workload holds a back-reference to TARequest so saving a TA timetable can
 	// finalise the requests that were waiting for it (deferred-decision model).
 	c.Workload = &WorkloadService{pool: pool, aud: auditor, requests: c.TARequest}

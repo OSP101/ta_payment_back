@@ -2,10 +2,8 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
-	"strings"
 
 	"github.com/google/uuid"
 
@@ -172,27 +170,16 @@ func (s *TARequestService) splitLegacy(ctx context.Context, reqID, termID uuid.U
 	// A TA still without a timetable rests, as a fresh request would; say so
 	// on the row, since finalize leaves it untouched.
 	for _, id := range ids {
-		waiting, err := tasMissingSchedule(ctx, tx, id, termID)
+		checks, err := pendingTAReadiness(ctx, tx, id, termID)
 		if err != nil {
 			return nil, err
 		}
-		if len(waiting) == 0 {
-			continue
+		if len(checks) > 0 {
+			if err := savePendingReadiness(ctx, tx, id, checks); err != nil {
+				return nil, err
+			}
 		}
-		checks, err := json.Marshal([]DecisionCheck{{
-			Rule: "schedule", Passed: false, Warning: true,
-			Message: fmt.Sprintf(
-				"รอตารางเรียนของ %s ระบบจะตัดสินให้อัตโนมัติเมื่อบันทึกตารางเรียนแล้ว "+
-					"หากคาบใดตรงกับตารางเรียน คาบนั้นจะถูกตัดออก",
-				strings.Join(waiting, ", ")),
-		}})
-		if err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE ta_requests SET decision_checks = $1::jsonb WHERE id = $2`, checks, id); err != nil {
-			return nil, err
-		}
+
 	}
 
 	idStrs := make([]string, len(ids))

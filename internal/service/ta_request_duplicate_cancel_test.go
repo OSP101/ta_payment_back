@@ -97,6 +97,7 @@ func TestCreate_AllowsResubmissionAfterRejectedOrCancelled(t *testing.T) {
 	for _, status := range []string{"rejected", "cancelled"} {
 		t.Run(status, func(t *testing.T) {
 			f := newFixture(t, fixtureOpts{RequestStatus: status})
+			approveReadinessFixture(t, f.Pool, f.TAID)
 			svc := taReqSvcFor(f)
 
 			res, err := svc.Create(f.ctx, f.LecturerID, inputForFixtureTA(f))

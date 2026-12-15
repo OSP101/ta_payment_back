@@ -106,7 +106,7 @@ func TestLecturerDigest_SummaryAfter24HoursThenFollowUp(t *testing.T) {
 		t.Fatalf("lecturer got %d notices, want the 24-hour summary: %+v", len(got), got)
 	}
 	if b := got[0].body; !strings.Contains(b, "ครบ 24 ชั่วโมง") || !strings.Contains(b, "อยู่ระหว่างพิจารณา 1 คน") ||
-		!strings.Contains(b, "รอผู้ช่วยสอนบันทึกตารางเรียน") {
+		!strings.Contains(b, "รอเอกสารผ่านอนุมัติครบหรือตารางเรียนเรียบร้อย") {
 		t.Errorf("summary should say who passed and who is still waiting and why:\n%s", b)
 	}
 	// Sweeping again sends nothing new.

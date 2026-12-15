@@ -210,7 +210,7 @@ func (s *TARequestService) lecturerDigestText(ctx context.Context, fresh, pendin
 		}
 	}
 	for _, d := range pending {
-		waiting = append(waiting, fmt.Sprintf("%s รอผู้ช่วยสอนบันทึกตารางเรียน", d.taName))
+		waiting = append(waiting, fmt.Sprintf("%s รอเอกสารผ่านอนุมัติครบหรือตารางเรียนเรียบร้อย", d.taName))
 	}
 
 	var b strings.Builder
@@ -246,7 +246,7 @@ func (s *TARequestService) lecturerDigestText(ctx context.Context, fresh, pendin
 	section("ไม่ผ่านการอนุมัติ %d คน", rejected)
 	section("อยู่ระหว่างพิจารณา %d คน", waiting)
 	if len(waiting) > 0 {
-		b.WriteString("\n\nระบบจะพิจารณาผู้ช่วยสอนที่รอตารางเรียนให้อัตโนมัติเมื่อบันทึกตารางเรียนแล้ว และจะแจ้งผลให้ท่านทราบอีกครั้ง")
+		b.WriteString("\n\nระบบจะพิจารณาคำขอผู้ช่วยสอนให้อัตโนมัติเมื่อเอกสารผ่านอนุมัติครบและตารางเรียนเรียบร้อย และจะแจ้งผลให้ท่านทราบอีกครั้ง")
 	}
 	return title, b.String()
 }

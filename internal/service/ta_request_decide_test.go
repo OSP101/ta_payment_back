@@ -35,6 +35,7 @@ func newRequestFixture(t *testing.T, opts fixtureOpts) *requestFixture {
 	// it arrives. Each test therefore starts with none and files its own.
 	opts.NoOwnClassSchedule = true
 	f := newFixture(t, opts)
+	approveReadinessFixture(t, f.Pool, f.TAID)
 	return &requestFixture{
 		fixture: f,
 		Req: &TARequestService{
@@ -722,4 +723,13 @@ func TestMigration0048_MatchesGoWording(t *testing.T) {
 	if fromGo != fromSQL {
 		t.Errorf("migration wording drifted from the Go wording\nGo:\n%s\n\nSQL:\n%s", fromGo, fromSQL)
 	}
+}
+
+// Request-rule tests start with staff-approved documents unless testing that gate.
+func (rf *requestFixture) insertUser(role, tag string) uuid.UUID {
+	id := rf.fixture.insertUser(role, tag)
+	if role == "ta" {
+		approveReadinessFixture(rf.t, rf.Pool, id)
+	}
+	return id
 }

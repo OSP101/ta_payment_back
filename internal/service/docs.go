@@ -29,10 +29,11 @@ import (
 )
 
 type DocsService struct {
-	mfa   *MFAService
-	pool  *pgxpool.Pool
-	aud   *audit.Auditor
-	store storage.Store
+	requests *TARequestService
+	mfa      *MFAService
+	pool     *pgxpool.Pool
+	aud      *audit.Auditor
+	store    storage.Store
 	// av scans uploads before they are stored. Never nil — antivirus.Disabled
 	// stands in when no clamd address is configured, so the upload path can ask
 	// Enabled() instead of nil-checking.
@@ -1074,6 +1075,7 @@ func (s *DocsService) Review(ctx context.Context, actor, docID uuid.UUID, approv
 	}
 	// One notice for the whole review, sent by whichever verdict settles it
 	// (docs_review_mail.go) — never one per approved file.
+	s.reevaluatePendingRequests(ctx, userID)
 	s.notifyReviewResult(ctx, userID, verdicts, profileApproved)
 	return nil
 }
@@ -1212,6 +1214,7 @@ func (s *DocsService) ReviewProfile(ctx context.Context, actor, userID uuid.UUID
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
+	s.reevaluatePendingRequests(ctx, userID)
 	if s.notify != nil {
 		if approve {
 			s.notify.Send(ctx, userID, "ข้อมูลส่วนตัวผ่านการตรวจสอบแล้ว",

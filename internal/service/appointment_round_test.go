@@ -85,6 +85,10 @@ func (f *apptFixture) addCourseWithTA(code, taFirst, status string) (uuid.UUID, 
 	      VALUES ($1,$2,$3,'both',$4::ta_request_status,NOW())`, req, tc, lec, status)
 	exec(`INSERT INTO ta_request_assignments (id,request_id,section_id,ta_id,level)
 	      VALUES ($1,$2,$3,$4,'undergrad')`, asg, req, sec, ta)
+	if status == "approved" {
+		approveReadinessFixture(f.t, f.svc.pool, ta)
+		exec(`INSERT INTO ta_class_schedules(user_id,term_id,day_of_week,start_time,end_time) VALUES($1,$2,0,'07:00','08:00')`, ta, f.term)
+	}
 	return tc, ta
 }
 

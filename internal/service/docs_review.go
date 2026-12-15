@@ -180,6 +180,7 @@ func (s *DocsService) ApproveAll(ctx context.Context, actor, userID uuid.UUID) (
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	s.reevaluatePendingRequests(ctx, userID)
 	s.notifyReviewResult(ctx, userID, verdicts, true)
 
 	token, err := s.mintZipToken(actor, userID, ids)

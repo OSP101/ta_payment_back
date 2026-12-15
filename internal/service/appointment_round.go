@@ -100,8 +100,8 @@ func (s *AppointmentOrderService) nextRoundNo(ctx context.Context, termID uuid.U
 // active account, never printed on an earlier round of this term. Preview's
 // name list and the dashboard badge both read it, so the two can never show
 // different numbers. Build's own roster query repeats the same predicates.
-const appointmentEligibleSQL = appointmentPendingFromSQL + `
-	  AND u.is_active`
+var appointmentEligibleSQL = appointmentPendingFromSQL + `
+	  AND u.is_active AND (` + approvedTADocumentsSQL("u.id") + `) AND (` + readyTAScheduleSQL("u.id", "tc.term_id") + `)`
 
 // appointmentPendingFromSQL is appointmentEligibleSQL without the per-person
 // readiness checks — what Preview diffs against to name who was skipped.
@@ -149,20 +149,22 @@ func (s *AppointmentOrderService) Preview(ctx context.Context, termID uuid.UUID)
 		SkippedTAs: []SkippedAppointee{},
 	}
 	srows, err := s.pool.Query(ctx, `
-		SELECT DISTINCT tc.id, `+CourseCodesSQL("tc")+` AS codes, u.id, u.first_name || ' ' || u.last_name
+		SELECT DISTINCT tc.id, `+CourseCodesSQL("tc")+` AS codes, u.id, u.first_name || ' ' || u.last_name,
+ CASE WHEN NOT u.is_active THEN 'ข้าม: บัญชีผู้ใช้ของ TA ถูกปิดใช้งาน'
+ WHEN NOT (`+approvedTADocumentsSQL("u.id")+`) THEN 'ข้าม: เอกสารของ TA ยังไม่ผ่านอนุมัติครบ'
+ ELSE 'ข้าม: ตารางเรียนของ TA ยังไม่เรียบร้อย' END
 		`+appointmentPendingFromSQL+`
-		  AND NOT u.is_active
+		  AND (NOT u.is_active OR NOT (`+approvedTADocumentsSQL("u.id")+`) OR NOT (`+readyTAScheduleSQL("u.id", "tc.term_id")+`))
 		ORDER BY codes, u.first_name || ' ' || u.last_name`, termID)
 	if err != nil {
 		return nil, err
 	}
 	for srows.Next() {
 		var sk SkippedAppointee
-		if err := srows.Scan(&sk.TeachingCourseID, &sk.CourseCode, &sk.TAID, &sk.TAName); err != nil {
+		if err := srows.Scan(&sk.TeachingCourseID, &sk.CourseCode, &sk.TAID, &sk.TAName, &sk.Reason); err != nil {
 			srows.Close()
 			return nil, err
 		}
-		sk.Reason = "ข้าม: บัญชีผู้ใช้ของ TA ถูกปิดใช้งาน"
 		out.SkippedTAs = append(out.SkippedTAs, sk)
 	}
 	srows.Close()
@@ -232,8 +234,8 @@ func (s *AppointmentOrderService) skippedCourses(ctx context.Context, termID uui
 			JOIN ta_request_assignments a ON a.request_id = r.id AND a.state <> 'dropped'
 			JOIN users u ON u.id = a.ta_id
 			LEFT JOIN ta_profiles tp ON tp.user_id = u.id
-			WHERE r.teaching_course_id = tc.id AND r.status = 'submitted' AND `+requiresClassScheduleSQL("a.ta_id")+`
-			  AND NOT ta_has_class_schedule(a.ta_id,$1)
+			WHERE r.teaching_course_id = tc.id AND r.status = 'submitted'
+ AND (NOT (`+approvedTADocumentsSQL("a.ta_id")+`) OR NOT (`+readyTAScheduleSQL("a.ta_id", "$1")+`))
 		) w ON TRUE
 		WHERE tc.term_id = $1
 		  AND EXISTS (SELECT 1 FROM ta_requests r
@@ -268,10 +270,10 @@ func (s *AppointmentOrderService) skippedCourses(ctx context.Context, termID uui
 	}
 	for i := range out {
 		if len(out[i].Waiting) > 0 {
-			out[i].Reason = "คำขอ TA ยังไม่ได้รับการตัดสิน รอตารางเรียนของผู้ช่วยสอน"
+			out[i].Reason = "คำขอ TA ยังไม่ได้รับการตัดสิน รอเอกสารผ่านอนุมัติครบหรือตารางเรียนเรียบร้อย"
 		} else {
 			// Every timetable is in; the hourly sweep decides the request.
-			out[i].Reason = "ผู้ช่วยสอนบันทึกตารางเรียนครบแล้ว ระบบจะพิจารณาคำขอภายใน 1 ชั่วโมง"
+			out[i].Reason = "เอกสารและตารางเรียนพร้อมแล้ว ระบบจะพิจารณาคำขอภายใน 1 ชั่วโมง"
 		}
 	}
 	return out, rows.Err()
@@ -300,6 +302,18 @@ func (s *AppointmentOrderService) recordRound(
 		return err
 	}
 	for _, p := range pairs {
+		// Document review serializes on the profile row. Hold it until the order
+		// commits so a concurrent rejection cannot race the final readiness check.
+		if _, err := tx.Exec(ctx, `SELECT user_id FROM ta_profiles WHERE user_id=$1 FOR SHARE`, p.TAID); err != nil {
+			return err
+		}
+		var eligible bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 `+appointmentEligibleSQL+` AND tc.id=$2 AND u.id=$3)`, in.TermID, p.TeachingCourseID, p.TAID).Scan(&eligible); err != nil {
+			return err
+		}
+		if !eligible {
+			return Conflict("เอกสาร ตารางเรียน หรือสถานะคำขอ TA เปลี่ยนระหว่างจัดทำใบแต่งตั้ง กรุณาตรวจสอบแล้วสร้างเอกสารใหม่")
+		}
 		var changed bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ta_requests r JOIN ta_request_assignments a ON a.request_id=r.id WHERE r.teaching_course_id=$1 AND a.ta_id=$2 AND r.updated_at>$3)`, p.TeachingCourseID, p.TAID, builtAt).Scan(&changed); err != nil {
 			return err
