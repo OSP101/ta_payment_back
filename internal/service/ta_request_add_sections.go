@@ -25,7 +25,7 @@ type AddSectionsInput struct {
 // has logged hours — the very moment a lecturer is most likely to want to hand
 // over another group. The new sections are appended to the EXISTING request,
 // not filed as a second one, because every per-request rule reads the TA's
-// sections together: the daily-hour feasibility, the graduate 12-hour ceiling and
+// sections together: the daily-hour feasibility, the graduate 20-hour ceiling and
 // the co-taught "billed once" grouping. A second request would let a TA pass
 // each of them twice.
 //
@@ -265,8 +265,8 @@ func (s *TARequestService) addSections(ctx context.Context, actor uuid.UUID, pri
 		if workloadRuleVersion >= 2 {
 			total = declaredWeeklyTotal(all, per, level)
 		}
-		if total > 12+0.001 {
-			return nil, fmt.Errorf("รวมแล้ว %s มีภาระงาน %.2f ชม./สัปดาห์ เกิน 12 ชม. ตามระเบียบบัณฑิตศึกษา", name, total)
+		if total > gradWeeklyHourCap+0.001 {
+			return nil, fmt.Errorf("รวมแล้ว %s มีภาระงาน %.2f ชม./สัปดาห์ เกิน 20 ชม. ตามระเบียบบัณฑิตศึกษา", name, total)
 		}
 	} else if err := s.enforceDailyHourFeasibility(ctx, all, level, name, total); err != nil {
 		return nil, err

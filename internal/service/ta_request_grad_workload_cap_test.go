@@ -38,7 +38,7 @@ func TestGradWorkload_OtherAndPrepHoursAccepted(t *testing.T) {
 
 func TestGradWorkload_HelpTeachAloneIsUnbounded(t *testing.T) {
 	// help_teach_hrs (ช่วยสอน) is untouched by this change — only the total
-	// (validated elsewhere, in autoDecide's 12h rule) bounds it.
+	// (validated elsewhere, in autoDecide's 20h rule) bounds it.
 	w := WorkloadInput{HelpTeachHrs: 12, GradeHrs: 0}
 	if err := validateGradWorkloadCaps(w, "ผู้ช่วย ทดสอบ", "1"); err != nil {
 		t.Fatalf("help_teach_hrs alone must not be capped by validateGradWorkloadCaps: %v", err)

@@ -479,7 +479,7 @@ func (s *TARequestService) createOrEdit(ctx context.Context, actor, lecturerID u
 				return nil, err
 			}
 			// Each group's hours are bounded by how long that group actually
-			// meets. Undergrad only; grad hours follow the 12-hour ceiling rule
+			// meets. Undergrad only; grad hours follow the 20-hour ceiling rule
 			// inside autoDecide.
 			if level == "undergrad" {
 				if err := validateUndergradSectionCaps(w, name, secNo, weekly[secID]); err != nil {
@@ -500,7 +500,7 @@ func (s *TARequestService) createOrEdit(ctx context.Context, actor, lecturerID u
 		// Undergrad only (2026 meeting correction): the request-submission gate
 		// used to also refuse a grad TA whose sections' real timetable exceeded
 		// grad_regular_daily_hour_cap (6 ชม./วัน), but graduate students are
-		// bound only by the 12 ชม./สัปดาห์ ceiling (checked in autoDecide) —
+		// bound only by the 20 ชม./สัปดาห์ ceiling (checked in autoDecide) —
 		// the daily-hour cap belongs to the WORKLOG entry point instead
 		// (worklog.go's validateGradRegularClassWindow), not request submission.
 		if level == "undergrad" {
@@ -1575,6 +1575,9 @@ func validateUndergradSectionCaps(w WorkloadInput, name, secLabel string, hrs se
 	return nil
 }
 
+// gradWeeklyHourCap applies to master and doctoral TA declarations on both tracks.
+const gradWeeklyHourCap = 20
+
 // gradReviewHourCap is the permanent, system-wide ceiling on a graduate TA's
 // ตรวจการบ้าน (grade_hrs) duty — confirmed with the office (2026-09-11):
 // grad TAs should only ever be able to log homework-checking through the
@@ -2472,11 +2475,11 @@ func (s *TARequestService) autoDecide(ctx context.Context, tx pgx.Tx, reqID uuid
 				}
 				tot += a.wl.HelpTeachHrs + a.wl.PrepHrs + a.wl.GradeHrs + a.wl.OtherHrs
 			}
-			totOK = tot <= 12
+			totOK = tot <= gradWeeklyHourCap
 			if totOK {
-				totMsg = fmt.Sprintf("%s ภาระงานรวม %.2f ชม./สัปดาห์ (ไม่เกิน 12)", t.name, tot)
+				totMsg = fmt.Sprintf("%s ภาระงานรวม %.2f ชม./สัปดาห์ (ไม่เกิน 20)", t.name, tot)
 			} else {
-				totMsg = fmt.Sprintf("%s ภาระงาน %.2f ชม./สัปดาห์ เกิน 12 ชม./สัปดาห์ ตามระเบียบบัณฑิตศึกษา", t.name, tot)
+				totMsg = fmt.Sprintf("%s ภาระงาน %.2f ชม./สัปดาห์ เกิน 20 ชม./สัปดาห์ ตามระเบียบบัณฑิตศึกษา", t.name, tot)
 			}
 		} else {
 			var tot float64

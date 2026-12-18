@@ -2,8 +2,8 @@
 
 New requests created by the application use `ta_requests.workload_rule_version = 2`.
 For eligibility, sum each section's declared workload for the TA's level, including
-sections taught simultaneously. Graduate declarations have no minimum and must not exceed 12
-hours/week; undergraduates still need a positive total and per-section caps.
+sections taught simultaneously. Graduate declarations have no minimum and must not exceed 20
+hours/week for both regular and special tracks (updated 2026-12-18); undergraduates still need a positive total and per-section caps.
 Payable-time feasibility, worklogs, rates, estimates, and settlement keep their
 existing shared-session billing rules. A declared workload total is not a promise
 of payable hours. In particular, graduate special-track payment remains a lump sum.
@@ -21,8 +21,10 @@ The application records submission before clash handling, the initial decision,
 and before/after workload edits and section additions. Workloads remain separate
 per section; deduplication never overwrites the original declaration.
 
-New snapshots record `graduate_min: null` and `graduate_max: 12`; existing snapshots
-retain their original thresholds.
+New snapshots record `graduate_min: null` and `graduate_max: 20`; existing snapshots
+retain their original thresholds. The current 20-hour ceiling applies when a
+request is next validated, including existing requests. Stored decisions are not
+proactively recalculated and historical snapshots are never rewritten.
 
 Each snapshot contains its schema version, workload rule version, billing rule
 identifier, eligibility thresholds, request/decision state, assignments and co-taught
