@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"log"
+	"math"
 	"strings"
 	"time"
 
@@ -23,6 +23,10 @@ import (
 // MonthlyPayoutZip issues one combined folder, only after the deadline and
 // after ALL its courses are ready. No unfinished ZIP is released to the user.
 func (h *ExportHandler) MonthlyPayoutZip(c *fiber.Ctx) error {
+	formats, err := service.ParseExportFormats(c.Query("formats"))
+	if err != nil {
+		return err
+	}
 	termID, err := uuid.Parse(c.Params("id"))
 	if err != nil {
 		return fiber.NewError(400, "invalid term")
@@ -100,12 +104,16 @@ func (h *ExportHandler) MonthlyPayoutZip(c *fiber.Ctx) error {
 			if e != nil {
 				return e
 			}
+			body, e = service.FormatPayoutArchive(body, formats)
+			if e != nil {
+				return e
+			}
 			actor := UserID(c)
-			if e = h.Svc.Auditor.Log(c.Context(), audit.Entry{ActorID: &actor, Action: "export.month_reprint", Entity: "academic_term", EntityID: termID.String(), After: map[string]any{"month": ym}}); e != nil {
+			if e = h.Svc.Auditor.Log(c.Context(), audit.Entry{ActorID: &actor, Action: "export.month_reprint", Entity: "academic_term", EntityID: termID.String(), After: map[string]any{"month": ym, "formats": formats.Label()}}); e != nil {
 				return e
 			}
 			c.Set("Content-Type", "application/zip")
-			c.Set("Content-Disposition", contentDisposition("attachment", oldName))
+			c.Set("Content-Disposition", contentDisposition("attachment", formats.FileName(oldName)))
 			return c.Send(body)
 		}
 	}
@@ -139,9 +147,13 @@ func (h *ExportHandler) MonthlyPayoutZip(c *fiber.Ctx) error {
 		// A failed COMMIT can be ambiguous (e.g. lost network acknowledgement).
 		// Keep those artifacts for reconciliation; never delete a potentially
 		// committed financial archive on a client/connection error.
-		if commitAttempted { return }
+		if commitAttempted {
+			return
+		}
 		for _, key := range createdKeys {
-			if err := h.Svc.Storage.Delete(key); err != nil { log.Printf("uncommitted payout artifact cleanup failed") }
+			if err := h.Svc.Storage.Delete(key); err != nil {
+				log.Printf("uncommitted payout artifact cleanup failed")
+			}
 		}
 	}()
 	// Preflight every course before the first lock. A pending lecturer, profile,
@@ -208,7 +220,7 @@ func (h *ExportHandler) MonthlyPayoutZip(c *fiber.Ctx) error {
 			if e != nil {
 				return e
 			}
-			createdKeys = append(createdKeys,cp.path)
+			createdKeys = append(createdKeys, cp.path)
 		}
 		w, e := zw.Create(id.String() + "/" + cp.name)
 		if e != nil {
@@ -218,7 +230,9 @@ func (h *ExportHandler) MonthlyPayoutZip(c *fiber.Ctx) error {
 			return e
 		}
 		cp.body = nil
-		if cp.pack != nil { cp.pack.Body = nil }
+		if cp.pack != nil {
+			cp.pack.Body = nil
+		}
 		total += cp.total
 		packs = append(packs, cp)
 	}
@@ -234,12 +248,18 @@ func (h *ExportHandler) MonthlyPayoutZip(c *fiber.Ctx) error {
 	if err = zw.Close(); err != nil {
 		return err
 	}
+	// Convert before storing or freezing anything. A failed Word rendering must
+	// not issue a financial revision or advance document progress.
+	delivery, err := service.FormatPayoutArchive(buf.Bytes(), formats)
+	if err != nil {
+		return err
+	}
 	name := fmt.Sprintf("TA-payout-%s-v%d.zip", ym, oldVersion+1)
 	path, _, err := h.Svc.Storage.Save("monthly_payout_batches", name, bytes.NewReader(buf.Bytes()))
 	if err != nil {
 		return err
 	}
-	createdKeys = append(createdKeys,path)
+	createdKeys = append(createdKeys, path)
 	tx, err := h.Svc.Pool.Begin(c.Context())
 	if err != nil {
 		return err
@@ -303,7 +323,7 @@ func (h *ExportHandler) MonthlyPayoutZip(c *fiber.Ctx) error {
 			return err
 		}
 	}
-	if err = h.Svc.Auditor.LogTx(c.Context(), tx, audit.Entry{ActorID: &actor, Action: "export.month", Entity: "academic_term", EntityID: termID.String(), After: map[string]any{"month": ym, "version": version, "total_baht": total, "course_ids": ids}}); err != nil {
+	if err = h.Svc.Auditor.LogTx(c.Context(), tx, audit.Entry{ActorID: &actor, Action: "export.month", Entity: "academic_term", EntityID: termID.String(), After: map[string]any{"month": ym, "version": version, "total_baht": total, "course_ids": ids, "formats": formats.Label()}}); err != nil {
 		return err
 	}
 	commitAttempted = true
@@ -318,14 +338,17 @@ func (h *ExportHandler) MonthlyPayoutZip(c *fiber.Ctx) error {
 		}
 	}
 	c.Set("Content-Type", "application/zip")
-	c.Set("Content-Disposition", contentDisposition("attachment", name))
-	return c.Send(buf.Bytes())
+	c.Set("Content-Disposition", contentDisposition("attachment", formats.FileName(name)))
+	return c.Send(delivery)
 }
 
 // Combined archives are buffered for encryption/storage. Bound that buffer;
 // never release a partial archive or financial transaction on overflow.
-type payoutArchiveBuffer struct { bytes.Buffer }
-func (b *payoutArchiveBuffer) Write(p []byte) (int,error) {
-	if b.Len()+len(p)>64*1024*1024 { return 0,fiber.NewError(413,"ชุดเอกสารมีขนาดใหญ่เกินไป กรุณาติดต่อผู้ดูแลระบบ") }
+type payoutArchiveBuffer struct{ bytes.Buffer }
+
+func (b *payoutArchiveBuffer) Write(p []byte) (int, error) {
+	if b.Len()+len(p) > 64*1024*1024 {
+		return 0, fiber.NewError(413, "ชุดเอกสารมีขนาดใหญ่เกินไป กรุณาติดต่อผู้ดูแลระบบ")
+	}
 	return b.Buffer.Write(p)
 }

@@ -3547,6 +3547,9 @@ func (h *ExportHandler) CourseZip(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusMethodNotAllowed,
 			"ต้องเรียกด้วย POST เท่านั้น เพราะการดาวน์โหลดมีผลล็อกข้อมูล")
 	}
+	if _, err := service.ParseExportFormats(c.Query("formats")); err != nil {
+		return err
+	}
 	raw := strings.TrimSuffix(c.Params("id"), ".zip")
 	id, err := uuid.Parse(raw)
 	if err != nil {
@@ -3586,6 +3589,10 @@ func (h *ExportHandler) CourseZip(c *fiber.Ctx) error {
 // issueCourseZip is also used by the month pack, after every course passed
 // preflight. A retry reuses already locked course files rather than repricing.
 func (h *ExportHandler) issueCourseZip(c *fiber.Ctx, id uuid.UUID, months []string, prepared *service.CourseZip, preparedFP string) ([]byte, string, error) {
+	formats, err := service.ParseExportFormats(c.Query("formats"))
+	if err != nil {
+		return nil, "", err
+	}
 	// A download of months that are already exported (and not sent back) is a
 	// re-download: hand back the exact ZIP finance received rather than a
 	// rebuild, which used to be refused with 409 once anything in the term had
@@ -3593,14 +3600,17 @@ func (h *ExportHandler) issueCourseZip(c *fiber.Ctx, id uuid.UUID, months []stri
 	if arch, err := h.Svc.Export.ArchivedReissue(c.Context(), id, months); err != nil {
 		return nil, "", err
 	} else if arch != nil {
-		actor := UserID(c)
-		if err := h.Svc.Auditor.Log(c.Context(), audit.Entry{ActorID: &actor, Action: "export.batch_download", Entity: "export_batch", EntityID: arch.Batch.BatchID.String(), IP: c.IP(), UserAgent: c.Get("User-Agent")}); err != nil {
+		delivery, err := service.FormatPayoutArchive(arch.Body, formats)
+		if err != nil {
 			return nil, "", err
 		}
-		return arch.Body, arch.Batch.FileName, nil
+		actor := UserID(c)
+		if err := h.Svc.Auditor.Log(c.Context(), audit.Entry{ActorID: &actor, Action: "export.batch_download", Entity: "export_batch", EntityID: arch.Batch.BatchID.String(), IP: c.IP(), UserAgent: c.Get("User-Agent"), After: map[string]any{"formats": formats.Label()}}); err != nil {
+			return nil, "", err
+		}
+		return delivery, formats.FileName(arch.Batch.FileName), nil
 	}
 	builtFP := preparedFP
-	var err error
 	if prepared == nil {
 		builtFP, err = h.Svc.SubmissionPeriods.CourseWorklogFingerprint(c.Context(), id, months)
 		if err != nil {
@@ -3613,6 +3623,10 @@ func (h *ExportHandler) issueCourseZip(c *fiber.Ctx, id uuid.UUID, months []stri
 	}
 	pack := prepared
 	body, name, taCount := pack.Body, pack.Name, pack.TACount
+	delivery, err := service.FormatPayoutArchive(body, formats)
+	if err != nil {
+		return nil, "", err
+	}
 	actor := UserID(c)
 	// Lock every fully-approved (TA × month) in the course BEFORE the file leaves
 	// the server: downloading the ZIP IS the freeze point for the payout numbers
@@ -3644,7 +3658,7 @@ func (h *ExportHandler) issueCourseZip(c *fiber.Ctx, id uuid.UUID, months []stri
 	// a hole in it is the failure the trail exists to prevent. Refusing here
 	// costs staff a retry; letting it through costs a PII disclosure nobody can
 	// account for afterwards.
-	if err := h.Svc.Auditor.Log(c.Context(), audit.Entry{ActorID: &actor, Action: "export.course", Entity: "teaching_course", EntityID: id.String(), IP: c.IP(), UserAgent: c.Get("User-Agent")}); err != nil {
+	if err := h.Svc.Auditor.Log(c.Context(), audit.Entry{ActorID: &actor, Action: "export.course", Entity: "teaching_course", EntityID: id.String(), IP: c.IP(), UserAgent: c.Get("User-Agent"), After: map[string]any{"formats": formats.Label()}}); err != nil {
 		return nil, "", err
 	}
 
@@ -3681,7 +3695,7 @@ func (h *ExportHandler) issueCourseZip(c *fiber.Ctx, id uuid.UUID, months []stri
 		return nil, "", perr
 	}
 
-	return body, name, nil
+	return delivery, formats.FileName(name), nil
 }
 
 // CoursesSummary powers the exports dashboard: budget/usage/pending months per
@@ -3878,6 +3892,10 @@ func (h *ExportHandler) CourseHistory(c *fiber.Ctx) error {
 // export_batches history list), so staff don't have to re-run the export
 // (which would re-lock already-locked months) just to get the file again.
 func (h *ExportHandler) BatchDownload(c *fiber.Ctx) error {
+	formats, err := service.ParseExportFormats(c.Query("formats"))
+	if err != nil {
+		return err
+	}
 	id, err := uuid.Parse(c.Params("id"))
 	if err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid id")
@@ -3901,14 +3919,18 @@ func (h *ExportHandler) BatchDownload(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	body, err = service.FormatPayoutArchive(body, formats)
+	if err != nil {
+		return err
+	}
 	// The zip carries national IDs + bank details — audit re-downloads the
 	// same as the original download (CourseZip). Not best-effort, same reason.
 	actor := UserID(c)
-	if err := h.Svc.Auditor.Log(c.Context(), audit.Entry{ActorID: &actor, Action: "export.batch_download", Entity: "export_batch", EntityID: b.ID.String(), IP: c.IP(), UserAgent: c.Get("User-Agent")}); err != nil {
+	if err := h.Svc.Auditor.Log(c.Context(), audit.Entry{ActorID: &actor, Action: "export.batch_download", Entity: "export_batch", EntityID: b.ID.String(), IP: c.IP(), UserAgent: c.Get("User-Agent"), After: map[string]any{"formats": formats.Label()}}); err != nil {
 		return err
 	}
 	c.Set("Content-Type", "application/zip")
-	c.Set("Content-Disposition", contentDisposition("attachment", b.FileName))
+	c.Set("Content-Disposition", contentDisposition("attachment", formats.FileName(b.FileName)))
 	return c.Send(body)
 }
 
