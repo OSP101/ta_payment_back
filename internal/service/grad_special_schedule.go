@@ -221,81 +221,9 @@ func (s *ExportService) gradLumpSplit(
 		// a hand-edited ledger reads as "nothing left", never a negative month.
 		remaining = 0
 	}
-	status := "w.status = 'approved'"
-	if !approvedOnly {
-		status = "w.status <> 'rejected'"
-	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT to_char(w.work_date, 'YYYY-MM'), SUM(w.hours)
-		FROM work_logs w
-		JOIN ta_request_assignments a ON a.id = w.assignment_id
-		JOIN sections sec ON sec.id = a.section_id
-		WHERE sec.teaching_course_id = $1 AND sec.track = 'special' AND a.ta_id = $2
-		  AND `+status+`
-		GROUP BY 1`, courseID, taID)
+	weights, err := s.gradLumpMonthWeights(ctx, courseID, taID, approvedOnly)
 	if err != nil {
 		return nil, 0, err
-	}
-	weights := map[string]float64{}
-	for rows.Next() {
-		var ym string
-		var hrs float64
-		if err := rows.Scan(&ym, &hrs); err != nil {
-			rows.Close()
-			return nil, 0, err
-		}
-		if hrs > 0 {
-			weights[ym] = hrs
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-	// Actual approved hours replace the estimate only for that month. Months
-	// without logs retain their planned hours: no log never forfeits a lump,
-	// and one early log must not pull the entire term's money into that month.
-	planned, err := gradSpecialMonthHours(ctx, s.pool, courseID)
-	if err != nil {
-		return nil, 0, err
-	}
-	all, err := s.CourseTermMonths(ctx, courseID)
-	if err != nil {
-		return nil, 0, err
-	}
-	if len(all) == 0 {
-		cal, e := courseCalendarMonths(ctx, s.pool, courseID)
-		if e != nil {
-			return nil, 0, e
-		}
-		for _, ym := range cal {
-			all = append(all, TermMonth{YearMonth: ym})
-		}
-	}
-
-	var termID uuid.UUID
-	if err = s.pool.QueryRow(ctx, `SELECT term_id FROM teaching_courses WHERE id=$1`, courseID).Scan(&termID); err != nil {
-		return nil, 0, err
-	}
-	legacy, err := s.LegacyPayoutMonths(ctx, termID)
-	if err != nil {
-		return nil, 0, err
-	}
-	historical := len(all) > 0
-	for _, m := range all {
-		if !legacy[m.YearMonth] {
-			historical = false
-		}
-	}
-	if historical {
-		if len(weights) == 0 {
-			weights = planned
-		}
-		if len(weights) == 0 {
-			weights = monthlyLumpWeights(all, nil, nil)
-		}
-	} else {
-		weights = monthlyLumpWeights(all, weights, planned)
 	}
 	open := withoutFrozen(weights, frozen)
 	if len(open) == 0 && remaining > 0 {
@@ -316,6 +244,88 @@ func (s *ExportService) gradLumpSplit(
 		out[ym] = v
 	}
 	return out, lump, nil
+}
+
+// gradLumpMonthWeights is shared by the documents and the TA's pre-budget
+// comparison. It changes neither the allocated lump nor its frozen payments.
+func (s *ExportService) gradLumpMonthWeights(ctx context.Context, courseID, taID uuid.UUID, approvedOnly bool) (map[string]float64, error) {
+	status := "w.status = 'approved'"
+	if !approvedOnly {
+		status = "w.status <> 'rejected'"
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT to_char(w.work_date, 'YYYY-MM'), SUM(w.hours)
+		FROM work_logs w
+		JOIN ta_request_assignments a ON a.id = w.assignment_id
+		JOIN sections sec ON sec.id = a.section_id
+		WHERE sec.teaching_course_id = $1 AND sec.track = 'special' AND a.ta_id = $2
+		  AND `+status+`
+		GROUP BY 1`, courseID, taID)
+	if err != nil {
+		return nil, err
+	}
+	weights := map[string]float64{}
+	for rows.Next() {
+		var ym string
+		var hrs float64
+		if err := rows.Scan(&ym, &hrs); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if hrs > 0 {
+			weights[ym] = hrs
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Actual approved hours replace the estimate only for that month. Months
+	// without logs retain their planned hours: no log never forfeits a lump,
+	// and one early log must not pull the entire term's money into that month.
+	planned, err := gradSpecialMonthHours(ctx, s.pool, courseID)
+	if err != nil {
+		return nil, err
+	}
+	all, err := s.CourseTermMonths(ctx, courseID)
+	if err != nil {
+		return nil, err
+	}
+	if len(all) == 0 {
+		cal, e := courseCalendarMonths(ctx, s.pool, courseID)
+		if e != nil {
+			return nil, e
+		}
+		for _, ym := range cal {
+			all = append(all, TermMonth{YearMonth: ym})
+		}
+	}
+
+	var termID uuid.UUID
+	if err = s.pool.QueryRow(ctx, `SELECT term_id FROM teaching_courses WHERE id=$1`, courseID).Scan(&termID); err != nil {
+		return nil, err
+	}
+	legacy, err := s.LegacyPayoutMonths(ctx, termID)
+	if err != nil {
+		return nil, err
+	}
+	historical := len(all) > 0
+	for _, m := range all {
+		if !legacy[m.YearMonth] {
+			historical = false
+		}
+	}
+	if historical {
+		if len(weights) == 0 {
+			weights = planned
+		}
+		if len(weights) == 0 {
+			weights = monthlyLumpWeights(all, nil, nil)
+		}
+	} else {
+		weights = monthlyLumpWeights(all, weights, planned)
+	}
+	return weights, nil
 }
 
 // placeLump divides a lump over months by weight, whole baht each, remainder

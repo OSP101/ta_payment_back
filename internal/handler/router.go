@@ -649,6 +649,7 @@ func MountAPI(api fiber.Router, svc *service.Container, tokens *auth.TokenServic
 	// No role guard: the service checks that the caller teaches or assists the
 	// course. A budget that decides a TA's own pay is not a staff secret.
 	authed.Get("/teaching-courses/:tcId/budget-settlement", editGuard, eh.BudgetSettlement)
+	authed.Get("/me/teaching-courses/:tcId/compensation", RequireRole(rbac.RoleTA), editGuard, eh.MyCompensation)
 	// TA planner facts — the lecturer teaching the course (service-checked) or staff.
 	authed.Get("/teaching-courses/:tcId/ta-plan", editGuard, eh.PlanFacts)
 	// The lecturer's unsent request form, kept server-side so it survives a
