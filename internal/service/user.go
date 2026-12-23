@@ -724,6 +724,9 @@ func (s *UserService) assertMayManage(ctx context.Context, actor, target uuid.UU
 }
 
 func (s *UserService) Update(ctx context.Context, actor, id uuid.UUID, in UpdateUserInput) (*User, error) {
+	if in.Roles != nil {
+		return nil, Invalid("กรุณาใช้ขั้นตอนเปลี่ยนสิทธิ์ พร้อมเหตุผลและรหัส TOTP")
+	}
 	if err := s.assertMayManage(ctx, actor, id); err != nil {
 		return nil, err
 	}
@@ -758,10 +761,38 @@ func (s *UserService) Update(ctx context.Context, actor, id uuid.UUID, in Update
 	}
 	defer tx.Rollback(ctx)
 
-	// Snapshotted first, on this transaction. `in` (the request) was being
-	// recorded as the After, which for the one question this row exists to
-	// answer — "who granted this account admin, and what did it hold before" —
-	// said nothing at all: the request carries the new roles and never the old.
+	// Serialize permission-sensitive profile edits with role changes, then
+	// snapshot the stored account rather than recording the PATCH as its state.
+	if err := lockUserAdministration(ctx, tx); err != nil {
+		return nil, err
+	}
+	// A target may have become an admin while the profile PATCH was in
+	// flight. Recheck after the same lock used by ChangeRoles.
+	var mayManage bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users u JOIN user_roles r ON r.user_id=u.id WHERE u.id=$2
+	 AND u.is_active AND u.deleted_at IS NULL AND r.role IN ('admin','staff')) AND
+	 (NOT EXISTS(SELECT 1 FROM user_roles WHERE user_id=$1 AND role='admin')
+	 OR EXISTS(SELECT 1 FROM users u JOIN user_roles r ON r.user_id=u.id WHERE u.id=$2
+	 AND u.is_active AND u.deleted_at IS NULL AND r.role='admin'))`, id, actor).Scan(&mayManage); err != nil {
+		return nil, err
+	}
+	if !mayManage {
+		return nil, Forbidden("เฉพาะผู้ดูแลระบบ (admin) เท่านั้นที่จัดการบัญชีผู้ดูแลระบบได้")
+	}
+	if in.Email != nil && actor != id {
+		var mayChangeEmail bool
+		if err := tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM users u WHERE u.id=$1
+		 AND lower(u.email)<>lower(trim($3::text))
+		 AND (EXISTS(SELECT 1 FROM user_roles r WHERE r.user_id=u.id AND r.role IN ('admin','staff'))
+		 OR EXISTS(SELECT 1 FROM admin_officers ao WHERE ao.user_id=u.id AND ao.is_active)))
+		 OR EXISTS(SELECT 1 FROM users u JOIN user_roles r ON r.user_id=u.id WHERE u.id=$2
+		 AND u.is_active AND u.deleted_at IS NULL AND r.role='admin')`, id, actor, *in.Email).Scan(&mayChangeEmail); err != nil {
+			return nil, err
+		}
+		if !mayChangeEmail {
+			return nil, Forbidden("เปลี่ยนอีเมลของบัญชีผู้ดูแลหรือเจ้าหน้าที่ ต้องให้ผู้ดูแลระบบดำเนินการ")
+		}
+	}
 	beforeUser, err := userSnapshotWithRoles(ctx, tx, id)
 	if err != nil {
 		return nil, err
@@ -876,48 +907,6 @@ func (s *UserService) Update(ctx context.Context, actor, id uuid.UUID, in Update
 		if _, err := tx.Exec(ctx,
 			`UPDATE admin_officers SET academic_prefix = $2 WHERE user_id = $1`,
 			id, documentAcademicPrefix(*in.Title)); err != nil {
-			return nil, err
-		}
-	}
-
-	if in.Roles != nil {
-		if err := validateRoles(*in.Roles); err != nil {
-			return nil, err
-		}
-		if len(*in.Roles) == 0 {
-			return nil, Invalid("ต้องมีบทบาทอย่างน้อย 1 บทบาท")
-		}
-		actorAdmin, err := hasRole(ctx, s.pool, actor, "admin")
-		if err != nil {
-			return nil, err
-		}
-		// Non-admins may not grant admin, nor alter the roles of an existing
-		// admin account (privilege-escalation guard, C4).
-		if !actorAdmin {
-			if containsRole(*in.Roles, "admin") {
-				return nil, Forbidden("เฉพาะผู้ดูแลระบบ (admin) เท่านั้นที่กำหนดบทบาท admin ได้")
-			}
-			targetAdmin, err := hasRole(ctx, s.pool, id, "admin")
-			if err != nil {
-				return nil, err
-			}
-			if targetAdmin {
-				return nil, Forbidden("เฉพาะผู้ดูแลระบบ (admin) เท่านั้นที่แก้ไขบทบาทของบัญชี admin ได้")
-			}
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM user_roles WHERE user_id=$1`, id); err != nil {
-			return nil, err
-		}
-		for _, r := range *in.Roles {
-			if _, err := tx.Exec(ctx,
-				`INSERT INTO user_roles (user_id, role) VALUES ($1, $2::role_code)`, id, r); err != nil {
-				return nil, err
-			}
-		}
-		// Commit the permission change and token invalidation together. Login
-		// locks the same user row before creating a session.
-		if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at=NOW(), revoke_reason='roles_changed'
-			WHERE user_id=$1 AND revoked_at IS NULL`, id); err != nil {
 			return nil, err
 		}
 	}

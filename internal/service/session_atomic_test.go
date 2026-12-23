@@ -52,9 +52,13 @@ func TestRoleChangeAndSessionRevocationCommitTogether(t *testing.T) {
 		t.Fatal(err)
 	}
 	roles := []string{"ta"}
+	users.mfa = newTestMFAService(t, f.svc.pool)
+	change := func() (*User, error) {
+		return users.ChangeRoles(f.ctx, admin, user, ChangeUserRolesInput{Roles: roles, ExpectedRoles: []string{"staff"}, Reason: "เปลี่ยนหน้าที่รับผิดชอบ", Code: setTestTOTP(t, users.mfa, admin)})
+	}
 	// Fail the audit AFTER both writes; neither may survive that failure.
-	f.exec(`ALTER TABLE audit_logs ADD CONSTRAINT fail_role_audit CHECK(action <> 'user.update')`)
-	if _, err := users.Update(f.ctx, admin, user, UpdateUserInput{Roles: &roles}); err == nil {
+	f.exec(`ALTER TABLE audit_logs ADD CONSTRAINT fail_role_audit CHECK(action <> 'user.roles.update')`)
+	if _, err := change(); err == nil {
 		t.Fatal("expected audit failure")
 	}
 	var role string
@@ -69,7 +73,7 @@ func TestRoleChangeAndSessionRevocationCommitTogether(t *testing.T) {
 		t.Fatal("failed role change partially committed")
 	}
 	f.exec(`ALTER TABLE audit_logs DROP CONSTRAINT fail_role_audit`)
-	if _, err := users.Update(f.ctx, admin, user, UpdateUserInput{Roles: &roles}); err != nil {
+	if _, err := change(); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.svc.pool.QueryRow(f.ctx, `SELECT revoked_at IS NOT NULL FROM sessions WHERE id=$1`, sid).Scan(&revoked); err != nil || !revoked {
@@ -83,7 +87,7 @@ func TestCreateUserAuditDoesNotStoreSuppliedPassword(t *testing.T) {
 	users := &UserService{pool: f.svc.pool, aud: audit.New(f.svc.pool)}
 	password := "Audit-only!73_river_Q9"
 	created, err := users.Create(f.ctx, actor, CreateUserInput{
-		Email: uuid.NewString()+"@example.test", FirstName: "Audit", LastName: "Test",
+		Email: uuid.NewString() + "@example.test", FirstName: "Audit", LastName: "Test",
 		Roles: []string{"ta"}, Password: &password,
 	})
 	if err != nil {

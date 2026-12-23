@@ -224,11 +224,13 @@ func TestUserUpdate_RecordsTheRolesTheAccountHeldBefore(t *testing.T) {
 
 	target := f.insertUser("ta", "rolemover")
 	roles := []string{"ta", "admin"}
-	if _, err := f.users().Update(f.ctx, admin, target, UpdateUserInput{Roles: &roles}); err != nil {
+	users := f.users()
+	users.mfa = newTestMFAService(t, f.Pool)
+	if _, err := users.ChangeRoles(f.ctx, admin, target, ChangeUserRolesInput{Roles: roles, ExpectedRoles: []string{"ta"}, Reason: "เพิ่มหน้าที่ผู้ดูแลระบบ", Code: setTestTOTP(t, users.mfa, admin)}); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 
-	before, after := readDiff(t, f, "user.update")
+	before, after := readDiff(t, f, "user.roles.update")
 	if before == nil {
 		t.Fatal("no before-image on a role change")
 	}

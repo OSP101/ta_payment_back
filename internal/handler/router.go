@@ -284,6 +284,8 @@ func MountAPI(api fiber.Router, svc *service.Container, tokens *auth.TokenServic
 	authed.Get("/users/:id", authed_forSelfOrStaff(),
 		AuditRead(aud, "user.record.view", "user", "id"), editGuard, uh.Get)
 	authed.Patch("/users/:id", adminOrStaff, editGuard, uh.Update)
+	authed.Get("/users/:id/role-change", RequireRole(rbac.RoleAdmin), editGuard, uh.RoleChangeContext)
+	authed.Post("/users/:id/roles", RequireRole(rbac.RoleAdmin), editGuard, uh.ChangeRoles)
 	authed.Post("/users/:id/reset-password", adminOrStaff, editGuard, uh.ResetPassword)
 	authed.Post("/users/:id/ta-data/reset", adminOrStaff, editGuard, uh.ResetTAData)
 	authed.Post("/users/:id/send-credentials", heavyLimiter, RequireRole(rbac.RoleAdmin, rbac.RoleStaff, rbac.RoleLecturer), editGuard, uh.SendCredentials)

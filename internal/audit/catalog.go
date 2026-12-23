@@ -117,6 +117,7 @@ var catalog = map[string]ActionInfo{
 	"user.ta_history.import":        ok("นำเข้าประวัติการเป็น TA", CatAccount),
 	"user.create":                   ok("สร้างบัญชีผู้ใช้", CatAccount),
 	"user.update":                   warn("แก้ไขข้อมูลบัญชีหรือสิทธิ์", CatAccount),
+	"user.roles.update":             warn("เปลี่ยนสิทธิ์การใช้งาน", CatAccount),
 	"user.activate":                 ok("เปิดใช้งานบัญชี", CatAccount),
 	"user.deactivate":               warn("ปิดใช้งานบัญชี", CatAccount),
 	"user.reset_password":           warn("รีเซ็ตรหัสผ่านให้ผู้ใช้", CatAccount),

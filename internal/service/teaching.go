@@ -1266,6 +1266,9 @@ func (s *TeachingService) ReplaceLecturers(ctx context.Context, actor, tcID uuid
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := assertActiveLecturers(ctx, tx, lecturerIDs); err != nil {
+		return err
+	}
 
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM teaching_courses WHERE id = $1 FOR UPDATE`, tcID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -4376,6 +4379,9 @@ func (s *TeachingService) commitOneCourse(ctx context.Context, actor, termID uui
 		return uuid.Nil, err
 	}
 	defer tx.Rollback(ctx)
+	if err := assertActiveLecturers(ctx, tx, matched); err != nil {
+		return uuid.Nil, err
+	}
 
 	id := uuid.New()
 	if _, err := tx.Exec(ctx, `

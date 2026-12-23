@@ -569,6 +569,25 @@ func (s *TARequestService) createOrEdit(ctx context.Context, actor, lecturerID u
 			return nil, err
 		}
 	}
+	roleIDs := make([]uuid.UUID, 0, len(order))
+	for _, i := range order {
+		roleIDs = append(roleIDs, in.Assignments[i].TAID)
+	}
+	if err = lockRoleAccounts(ctx, tx, roleIDs); err != nil {
+		return nil, err
+	}
+	// validateTA ran before this transaction. Recheck live roles after the
+	// row locks so a concurrent role change cannot orphan a new assignment.
+	for _, ta := range roleIDs {
+		var eligible bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users u JOIN user_roles r ON r.user_id=u.id
+		 WHERE u.id=$1 AND u.is_active AND u.deleted_at IS NULL AND r.role='ta')`, ta).Scan(&eligible); err != nil {
+			return nil, err
+		}
+		if !eligible {
+			return nil, Conflict("บัญชี TA เปลี่ยนสิทธิ์หรือปิดใช้งานแล้ว กรุณาโหลดรายชื่อใหม่")
+		}
+	}
 	if editID != uuid.Nil {
 		var owner uuid.UUID
 		var status string

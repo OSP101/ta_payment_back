@@ -328,6 +328,11 @@ func assertActiveLecturers(ctx context.Context, q querier, ids []uuid.UUID) erro
 	if len(ids) == 0 {
 		return nil
 	}
+	if tx, ok := q.(pgx.Tx); ok {
+		if err := lockRoleAccounts(ctx, tx, ids); err != nil {
+			return err
+		}
+	}
 	distinct := make(map[uuid.UUID]struct{}, len(ids))
 	for _, id := range ids {
 		distinct[id] = struct{}{}
@@ -335,7 +340,7 @@ func assertActiveLecturers(ctx context.Context, q querier, ids []uuid.UUID) erro
 	var valid int
 	if err := q.QueryRow(ctx,
 		`SELECT COUNT(*) FROM users u
-		  WHERE u.id = ANY($1) AND u.is_active
+		  WHERE u.id = ANY($1) AND u.is_active AND u.deleted_at IS NULL
 		    AND EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role::text = 'lecturer')`,
 		ids).Scan(&valid); err != nil {
 		return err
