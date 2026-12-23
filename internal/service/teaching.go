@@ -258,8 +258,8 @@ func (s *TeachingService) Create(ctx context.Context, actor uuid.UUID, in Create
 	if in.Code == "" || in.TermID == uuid.Nil {
 		return uuid.Nil, ErrInvalidInput
 	}
-	if !courseCodeRe.MatchString(in.Code) {
-		return uuid.Nil, Invalid("รูปแบบรหัสวิชาไม่ถูกต้อง ต้องเป็นตัวเลข 6 หลัก (เช่น 342233) หรือตัวอักษรพิมพ์ใหญ่ 2 ตัวตามด้วยตัวเลข 6 หลัก (เช่น CP353201)")
+	if err := s.validateCourseCode(ctx, in.Code); err != nil {
+		return uuid.Nil, err
 	}
 	if in.NameTH == "" {
 		// English-only policy: the display name falls back to the English name,
@@ -1562,8 +1562,8 @@ func (s *TeachingService) updateCourseInfo(ctx context.Context, actor, id uuid.U
 
 	if in.Code != nil {
 		code := strings.ToUpper(strings.Join(strings.Fields(*in.Code), ""))
-		if !courseCodeRe.MatchString(code) {
-			return Invalid("รูปแบบรหัสวิชาไม่ถูกต้อง ต้องเป็นตัวเลข 6 หลัก (เช่น 342233) หรือตัวอักษรพิมพ์ใหญ่ 2 ตัวตามด้วยตัวเลข 6 หลัก (เช่น CP353201)")
+		if err := s.validateCourseCode(ctx, code); err != nil {
+			return err
 		}
 		// Unique within the term — the same code opened twice would make every
 		// per-course figure ambiguous.
@@ -3258,13 +3258,13 @@ var importUnzipLimits = excelize.Options{
 	UnzipXMLSizeLimit: 8 << 20,   // 8MB per part, then spill to disk
 }
 
-func parseNormalizedSheet(body []byte) (courses []*parsedCourse, warnings []string, errs []string, err error) {
+func parseNormalizedSheet(body []byte, options ...[]CourseCodeRule) (courses []*parsedCourse, warnings []string, errs []string, err error) {
 	if IsLegacyREGWorkbook(body) {
 		rows, e := readLegacyREGRows(body)
 		if e != nil {
 			return nil, nil, nil, e
 		}
-		return parseRawRows(rows)
+		return parseRawRows(rows, selectedCourseCodeRules(options))
 	}
 	f, err := excelize.OpenReader(bytes.NewReader(body), importUnzipLimits)
 	if err != nil {
@@ -3293,10 +3293,10 @@ func parseNormalizedSheet(body []byte) (courses []*parsedCourse, warnings []stri
 	// Raw registrar export (multi-line cells, header + section rows) is flattened
 	// by parseRawRows into the same []*parsedCourse the Normalized branch builds.
 	if header, columns, ok := programmeHeader(rows); ok {
-		return parseProgrammeSheet(f, sheet, rows, header, columns)
+		return parseProgrammeSheet(f, sheet, rows, header, columns, selectedCourseCodeRules(options))
 	}
 	if raw {
-		return parseRawRows(rows)
+		return parseRawRows(rows, selectedCourseCodeRules(options))
 	}
 	if len(rows) < 2 {
 		return nil, nil, nil, nil
@@ -3324,6 +3324,9 @@ func parseNormalizedSheet(body []byte) (courses []*parsedCourse, warnings []stri
 		row := rows[r]
 		rawCode := get(row, "coursecode")
 		code := strings.ToUpper(strings.TrimSpace(rawCode))
+		if code != "" && !courseCodeMatches(code, selectedCourseCodeRules(options)) {
+			return nil, nil, nil, Invalid(fmt.Sprintf("แถว %d: รหัสวิชา %q ไม่ตรงกับเงื่อนไขปัจจุบัน", r+1, code))
+		}
 		if code == "" {
 			continue
 		}
@@ -3509,7 +3512,7 @@ func splitLines(s string) []string {
 // when a meeting line DID exist but couldn't be read, so — unlike the
 // Normalized-sheet branch above — everything this function reports is a
 // genuine error, never routed through `warnings`.
-func parseRawRows(rows [][]string) (courses []*parsedCourse, warnings []string, errs []string, err error) {
+func parseRawRows(rows [][]string, options ...[]CourseCodeRule) (courses []*parsedCourse, warnings []string, errs []string, err error) {
 	cell := func(row []string, i int) string {
 		if i >= len(row) {
 			return ""
@@ -3526,7 +3529,7 @@ func parseRawRows(rows [][]string) (courses []*parsedCourse, warnings []string, 
 			continue // header row
 		}
 		if codeRaw != "" {
-			if !courseCodeRe.MatchString(strings.ToUpper(codeRaw)) {
+			if !courseCodeMatches(strings.ToUpper(codeRaw), selectedCourseCodeRules(options)) {
 				return nil, nil, nil, Invalid(fmt.Sprintf("แถว %d: รหัสวิชา %q ไม่ถูกต้อง", r+1, codeRaw))
 			}
 			// Course header row.
@@ -3859,7 +3862,11 @@ func (s *TeachingService) PreviewImport(ctx context.Context, actor uuid.UUID, te
 	if !priv {
 		return nil, ErrForbidden
 	}
-	courses, warnings, parseErrs, err := parseNormalizedSheet(body)
+	policy, err := s.CourseCodePolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	courses, warnings, parseErrs, err := parseNormalizedSheet(body, policy.Rules)
 	if err != nil {
 		return nil, err
 	}
@@ -3948,7 +3955,11 @@ func (s *TeachingService) CommitImport(ctx context.Context, actor uuid.UUID, ter
 	if !priv {
 		return nil, ErrForbidden
 	}
-	courses, warnings, parseErrs, err := parseNormalizedSheet(body)
+	policy, err := s.CourseCodePolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	courses, warnings, parseErrs, err := parseNormalizedSheet(body, policy.Rules)
 	if err != nil {
 		// The whole commit failed before a single row was touched — record
 		// the attempt anyway. Before this, a staff member who uploaded a

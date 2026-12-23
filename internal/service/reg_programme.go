@@ -40,7 +40,7 @@ type programmeMerge struct{ col, start, end int }
 
 // Only explicit vertical merges carry values forward. Blank separators never
 // inherit an unrelated course/Section, and original evidence is never filled.
-func parseProgrammeSheet(f *excelize.File, sheet string, rows [][]string, header int, cols map[string]int) (courses []*parsedCourse, warnings, errs []string, err error) {
+func parseProgrammeSheet(f *excelize.File, sheet string, rows [][]string, header int, cols map[string]int, options ...[]CourseCodeRule) (courses []*parsedCourse, warnings, errs []string, err error) {
 	if len(rows) > 20000 {
 		return nil, nil, nil, Invalid("ไฟล์มีมากกว่า 20,000 แถว กรุณาแยกไฟล์")
 	}
@@ -89,7 +89,7 @@ func parseProgrammeSheet(f *excelize.File, sheet string, rows [][]string, header
 			continue
 		}
 		code = strings.ToUpper(code)
-		if !courseCodeRe.MatchString(code) {
+		if !courseCodeMatches(code, selectedCourseCodeRules(options)) {
 			return nil, nil, nil, Invalid(fmt.Sprintf("แถว %d: รหัสวิชา %q ไม่ถูกต้อง", r+1, code))
 		}
 		name, _ := value(r, "ชื่อวิชา")

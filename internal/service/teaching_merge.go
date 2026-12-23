@@ -150,8 +150,8 @@ func (s *TeachingService) mergeCourseCode(ctx context.Context, actor, targetID u
 		return Forbidden("การรวมรหัสวิชาต้องให้เจ้าหน้าที่ดำเนินการ")
 	}
 	code := strings.ToUpper(strings.Join(strings.Fields(in.Code), ""))
-	if !courseCodeRe.MatchString(code) {
-		return Invalid("รูปแบบรหัสวิชาไม่ถูกต้อง ต้องเป็นตัวเลข 6 หลัก (เช่น 342233) หรือตัวอักษรพิมพ์ใหญ่ 2 ตัวตามด้วยตัวเลข 6 หลัก (เช่น CP353201)")
+	if err := s.validateCourseCode(ctx, code); err != nil {
+		return err
 	}
 	var termID uuid.UUID
 	var lecHrs, labHrs int

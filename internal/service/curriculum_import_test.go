@@ -53,7 +53,7 @@ func TestImportWritesSectionCurriculum(t *testing.T) {
 	svc := &TeachingService{pool: f.Pool, aud: audit.New(f.Pool)}
 
 	c := &parsedCourse{
-		code: "ZZ101", name: "วิชาทดสอบหลักสูตร", level: "undergrad",
+		code: "ZZ000101", name: "วิชาทดสอบหลักสูตร", level: "undergrad",
 		credits: 3, lectureHrs: 3,
 		sectionsInOrder: []string{"1", "2", "3"},
 		sections: map[string]*parsedSection{

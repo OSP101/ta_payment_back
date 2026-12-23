@@ -375,6 +375,10 @@ func MountAPI(api fiber.Router, svc *service.Container, tokens *auth.TokenServic
 	authed.Delete("/curricula/:code", adminOrStaff, editGuard, th.DeleteCurriculum)
 	authed.Patch("/curricula/:code", adminOrStaff, editGuard, th.UpdateCurriculum)
 	// Contact block at the foot of every notification e-mail.
+	cph := &CourseCodePolicyHandler{Svc: svc}
+	authed.Get("/settings/course-codes", cph.Get)
+	authed.Put("/settings/course-codes", adminOrStaff, editGuard, cph.Update)
+	authed.Get("/settings/course-codes/history", adminOrStaff, cph.History)
 	dph := &DocumentPolicyHandler{Svc: svc}
 	authed.Get("/settings/documents", adminOrStaff, editGuard, dph.Get)
 	authed.Put("/settings/documents", adminOrStaff, editGuard, dph.Update)

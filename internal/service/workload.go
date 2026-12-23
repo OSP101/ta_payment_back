@@ -22,7 +22,7 @@ import (
 // KKU-style 6–7 digit course codes, section ids like "01"/"A", and free-form
 // Thai/English course names all fit comfortably.
 const (
-	classCourseCodeMax = 16
+	classCourseCodeMax = CourseCodeMaxLength
 	classCourseNameMax = 120
 	classSecNoMax      = 8
 	classNoteMax       = 200

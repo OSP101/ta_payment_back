@@ -311,7 +311,7 @@ func (f *fixture) insertCourse(o fixtureOpts) uuid.UUID {
 	          (id, term_id, code, name_th, level, credits, lecture_hrs, lab_hrs,
 	           num_students, num_students_regular, starts_on, ends_on)
 	        VALUES ($1, $2, $3, 'วิชาทดสอบ', $4, 3, 3, 3, $5, $5, $6::date, $7::date)`,
-		id, f.TermID, "CP"+id.String()[:6], courseLevel, o.NumStudents, o.TermStart, o.TermEnd)
+		id, f.TermID, fmt.Sprintf("CP%06d", (uint32(id[0])<<16|uint32(id[1])<<8|uint32(id[2]))%1000000), courseLevel, o.NumStudents, o.TermStart, o.TermEnd)
 	f.exec(`INSERT INTO teaching_lecturers (teaching_course_id, lecturer_id, is_primary)
 	        VALUES ($1, $2, TRUE)`, id, f.LecturerID)
 	return id
@@ -592,7 +592,7 @@ func (f *fixture) secondCourseAssignment(o fixtureOpts) uuid.UUID {
 	          (id, term_id, code, name_th, level, credits, lecture_hrs, lab_hrs,
 	           num_students, num_students_regular, starts_on, ends_on)
 	        VALUES ($1, $2, $3, 'วิชาทดสอบสอง', 'undergrad', 3, 3, 3, $4, $4, $5::date, $6::date)`,
-		courseID, f.TermID, "CP"+courseID.String()[:6], o.NumStudents, o.TermStart, o.TermEnd)
+		courseID, f.TermID, fmt.Sprintf("CP%06d", (uint32(courseID[0])<<16|uint32(courseID[1])<<8|uint32(courseID[2]))%1000000), o.NumStudents, o.TermStart, o.TermEnd)
 	f.exec(`INSERT INTO teaching_lecturers (teaching_course_id, lecturer_id, is_primary)
 	        VALUES ($1, $2, TRUE)`, courseID, f.LecturerID)
 

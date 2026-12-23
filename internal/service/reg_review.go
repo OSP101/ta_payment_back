@@ -263,6 +263,9 @@ func validateREGReviewWithTrustedMatches(r *REGReview, trusted map[string][]uuid
 	if len(curricula) > 0 {
 		allowed = curricula[0]
 	}
+	validateREGReviewWithCodeRules(r, trusted, allowed, defaultCourseCodeRules())
+}
+func validateREGReviewWithCodeRules(r *REGReview, trusted map[string][]uuid.UUID, allowed map[string]bool, rules []CourseCodeRule) {
 	r.Issues = []REGIssue{}
 	r.Ready = true
 	names := map[string][]string{}
@@ -286,7 +289,7 @@ func validateREGReviewWithTrustedMatches(r *REGReview, trusted map[string][]uuid
 		if c.ExistingID != "" {
 			issue("existing", "error", "รายวิชามีในระบบแล้ว กรุณาข้ามเพื่อรักษาข้อมูลเดิม", c.ExistingID)
 		}
-		if !courseCodeRe.MatchString(c.Code) {
+		if !courseCodeMatches(c.Code, rules) {
 			issue("code", "error", "รหัสวิชาไม่ถูกต้อง", c.Code)
 		}
 		if strings.TrimSpace(c.Name) == "" || len([]rune(c.Name)) > 500 {
@@ -447,7 +450,11 @@ func regValidationHash(r *REGReview, term uuid.UUID) string {
 }
 
 func (s *TeachingService) prepareREGReview(ctx context.Context, term uuid.UUID, body []byte, input *REGReview) (*REGReview, []*parsedCourse, error) {
-	courses, _, _, err := parseNormalizedSheet(body)
+	policy, err := s.CourseCodePolicy(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	courses, _, _, err := parseNormalizedSheet(body, policy.Rules)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -551,7 +558,7 @@ func (s *TeachingService) prepareREGReview(ctx context.Context, term uuid.UUID, 
 	for _, cur := range curricula {
 		allowed[cur.Code] = true
 	}
-	validateREGReviewWithTrustedMatches(r, trustedLecturers, allowed)
+	validateREGReviewWithCodeRules(r, trustedLecturers, allowed, policy.Rules)
 	for i, c := range r.Courses {
 		if c.Skip {
 			continue
