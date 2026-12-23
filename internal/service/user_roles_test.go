@@ -166,6 +166,35 @@ func TestRoleRemoval_PendingDutiesAndAddingRoles(t *testing.T) {
 	}
 }
 
+func TestLastAdmin_CountExcludesInactiveAndDeleted(t *testing.T) {
+	f := newAnnFixture(t)
+	s := roleUsers(t, f)
+	admin := f.user("admin", "last")
+	inactive, deleted := f.user("admin", "inactive"), f.user("admin", "deleted")
+	f.exec(`UPDATE users SET is_active=false WHERE id=$1`, inactive)
+	f.exec(`UPDATE users SET deleted_at=NOW() WHERE id=$1`, deleted)
+	view, err := s.RoleChangeContext(f.ctx, admin, admin)
+	if err != nil || view.ActiveAdminCount != 1 {
+		t.Fatalf("context=%+v err=%v", view, err)
+	}
+	_, err = s.ChangeRoles(f.ctx, admin, admin, ChangeUserRolesInput{Roles: []string{"staff"}, ExpectedRoles: []string{"admin"}, Reason: "ทดสอบผู้ดูแลคนสุดท้าย"})
+	wantUserError(t, err, 409)
+	wantUserError(t, s.Deactivate(f.ctx, admin, admin), 409)
+	tx, err := s.pool.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(f.ctx)
+	if err = lockUserAdministration(f.ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	wantUserError(t, protectLastAdmin(f.ctx, tx, admin), 409)
+	// Removing an already inactive admin does not reduce the live count.
+	if err = protectLastAdmin(f.ctx, tx, inactive); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRoleRemoval_ApprovedUnpaidWorkBlocksButExportedHistoryDoesNot(t *testing.T) {
 	f := newFixture(t, fixtureOpts{TermStart: "2026-06-01", TermEnd: "2026-10-31"})
 	admin := f.insertUser("admin", "admin")
@@ -248,4 +277,141 @@ func TestRoleRemoval_ConcurrentDutyCreationIsSeenBeforeRemoval(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLastAdmin_ConcurrentDeletionKeepsOneAdministrator(t *testing.T) {
+	f := newAnnFixture(t)
+	a, b := f.user("admin", "a"), f.user("admin", "b")
+	s := newDeletionSvc(t, f.svc.pool)
+	requests := make([]uuid.UUID, 2)
+	for i, id := range []uuid.UUID{a, b} {
+		if err := s.RequestDeletion(f.ctx, id, "ทดสอบคำขอลบ"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.pool.QueryRow(f.ctx, `SELECT id FROM data_deletion_requests WHERE user_id=$1`, id).Scan(&requests[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	go func() { <-start; results <- s.ReviewDeletion(ctx, a, requests[1], true, "ทดสอบ") }()
+	go func() { <-start; results <- s.ReviewDeletion(ctx, b, requests[0], true, "ทดสอบ") }()
+	close(start)
+	wins := 0
+	for range 2 {
+		if err := <-results; err == nil {
+			wins++
+		} else {
+			wantUserError(t, err, 409)
+		}
+	}
+	if wins != 1 || activeAdmins(t, f) != 1 {
+		t.Fatalf("deletion wins=%d admins=%d", wins, activeAdmins(t, f))
+	}
+}
+
+func TestLastAdmin_DeletionRefusedBeforeAnyScrub(t *testing.T) {
+	f := newAnnFixture(t)
+	admin := f.user("admin", "last")
+	s := newDeletionSvc(t, f.svc.pool)
+	if err := s.RequestDeletion(f.ctx, admin, "ทดสอบป้องกันผู้ดูแลคนสุดท้าย"); err != nil {
+		t.Fatal(err)
+	}
+	var req uuid.UUID
+	if err := s.pool.QueryRow(f.ctx, `SELECT id FROM data_deletion_requests WHERE user_id=$1`, admin).Scan(&req); err != nil {
+		t.Fatal(err)
+	}
+	wantUserError(t, s.ReviewDeletion(f.ctx, admin, req, true, ""), 409)
+	var state string
+	var active bool
+	if err := s.pool.QueryRow(f.ctx, `SELECT status FROM data_deletion_requests WHERE id=$1`, req).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pool.QueryRow(f.ctx, `SELECT is_active FROM users WHERE id=$1`, admin).Scan(&active); err != nil {
+		t.Fatal(err)
+	}
+	if state != "pending" || !active {
+		t.Fatal("refused deletion mutated account or request")
+	}
+}
+
+func TestLastAdmin_ConcurrentChanges(t *testing.T) {
+	for _, mode := range []string{"roles", "deactivate", "mixed"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newAnnFixture(t)
+			s := roleUsers(t, f)
+			a, b := f.user("admin", "a"), f.user("admin", "b")
+			inA := roleInput(t, s, a, []string{"admin"}, []string{"staff"})
+			inB := roleInput(t, s, b, []string{"admin"}, []string{"staff"})
+			ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+			defer cancel()
+			start := make(chan struct{})
+			results := make(chan error, 2)
+			go func() {
+				<-start
+				if mode == "deactivate" {
+					results <- s.Deactivate(ctx, a, b)
+				} else {
+					_, err := s.ChangeRoles(ctx, a, b, inA)
+					results <- err
+				}
+			}()
+			go func() {
+				<-start
+				if mode == "roles" {
+					_, err := s.ChangeRoles(ctx, b, a, inB)
+					results <- err
+				} else {
+					results <- s.Deactivate(ctx, b, a)
+				}
+			}()
+			close(start)
+			wins := 0
+			for range 2 {
+				if err := <-results; err == nil {
+					wins++
+				} else {
+					var ue *UserError
+					if !errors.As(err, &ue) {
+						t.Fatal(err)
+					}
+				}
+			}
+			if wins != 1 || activeAdmins(t, f) != 1 {
+				t.Fatalf("wins=%d admins=%d", wins, activeAdmins(t, f))
+			}
+		})
+	}
+}
+
+func TestDeactivate_NonLastAdminRevokesSessionsAndRollsBackAuditFailure(t *testing.T) {
+	f := newAnnFixture(t)
+	s := roleUsers(t, f)
+	admin, target := f.user("admin", "admin"), f.user("admin", "target")
+	sessions := &SessionService{pool: s.pool}
+	sid, err := sessions.CreateAndSupersede(f.ctx, target, time.Hour, "127.0.0.1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`ALTER TABLE audit_logs ADD CONSTRAINT fail_deactivate_audit CHECK(action<>'user.deactivate')`)
+	if err = s.Deactivate(f.ctx, admin, target); err == nil {
+		t.Fatal("expected audit error")
+	}
+	if activeAdmins(t, f) != 2 {
+		t.Fatal("deactivation committed without audit")
+	}
+	var revoked bool
+	if err = s.pool.QueryRow(f.ctx, `SELECT revoked_at IS NOT NULL FROM sessions WHERE id=$1`, sid).Scan(&revoked); err != nil || revoked {
+		t.Fatal("session revoked on rollback", err)
+	}
+	f.exec(`ALTER TABLE audit_logs DROP CONSTRAINT fail_deactivate_audit`)
+	if err = s.Deactivate(f.ctx, admin, target); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.pool.QueryRow(f.ctx, `SELECT revoked_at IS NOT NULL FROM sessions WHERE id=$1`, sid).Scan(&revoked); err != nil || !revoked {
+		t.Fatal("session not revoked", err)
+	}
+	wantUserError(t, s.Deactivate(f.ctx, admin, admin), 409)
 }

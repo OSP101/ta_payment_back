@@ -242,6 +242,12 @@ func (s *DataDeletionService) ReviewDeletion(ctx context.Context, actor, request
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockUserAdministration(ctx, tx); err != nil {
+		return err
+	}
+	if err := protectLastAdmin(ctx, tx, userID); err != nil {
+		return err
+	}
 
 	var avatarKey *string
 	if err := tx.QueryRow(ctx, `SELECT avatar_key FROM users WHERE id=$1`, userID).Scan(&avatarKey); err != nil {

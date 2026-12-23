@@ -931,34 +931,58 @@ func (s *UserService) Update(ctx context.Context, actor, id uuid.UUID, in Update
 }
 
 func (s *UserService) Deactivate(ctx context.Context, actor, id uuid.UUID) error {
-	if actor == id {
-		return Invalid("ไม่สามารถปิดใช้งานบัญชีของตนเองได้")
-	}
 	if err := s.assertMayManage(ctx, actor, id); err != nil {
 		return err
 	}
-	// Never leave the system without an active admin — nobody could then
-	// unlock a course, revert a finance month or reset another admin's 2FA.
-	var otherAdmins int
-	if err := s.pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM users u JOIN user_roles r ON r.user_id = u.id AND r.role = 'admin'
-		 WHERE u.is_active AND u.deleted_at IS NULL AND u.id <> $1`, id).Scan(&otherAdmins); err != nil {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
 		return err
 	}
-	if targetAdmin, err := hasRole(ctx, s.pool, id, "admin"); err != nil {
+	defer tx.Rollback(ctx)
+	if err = lockUserAdministration(ctx, tx); err != nil {
 		return err
-	} else if targetAdmin && otherAdmins == 0 {
-		return Conflict("บัญชีนี้เป็นผู้ดูแลระบบที่ใช้งานอยู่คนสุดท้าย ปิดใช้งานไม่ได้ กรุณาเพิ่มผู้ดูแลระบบอีกคนก่อน")
 	}
-	// The before-image carries is_active and the account's own details, so a
-	// deactivation can be told apart from one that was already off.
-	return writeAuditedRow(ctx, s.pool, s.aud,
-		audit.Entry{ActorID: &actor, Action: "user.deactivate", Entity: "user", EntityID: id.String()},
-		"users", id,
-		func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `UPDATE users SET is_active = FALSE, updated_at=NOW() WHERE id=$1`, id)
-			return err
-		})
+	// Recheck both identities after serialization, rather than trusting a
+	// role read or JWT from before a concurrent demotion/deactivation.
+	var allowed bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users u JOIN user_roles r ON r.user_id=u.id
+	 WHERE u.id=$1 AND u.is_active AND u.deleted_at IS NULL AND r.role IN ('admin','staff'))
+	 AND (NOT EXISTS(SELECT 1 FROM user_roles WHERE user_id=$2 AND role='admin')
+	 OR EXISTS(SELECT 1 FROM user_roles WHERE user_id=$1 AND role='admin'))`, actor, id).Scan(&allowed); err != nil {
+		return err
+	}
+	if !allowed {
+		return Forbidden("ไม่มีสิทธิ์ปิดใช้งานบัญชีนี้")
+	}
+	if err = protectLastAdmin(ctx, tx, id); err != nil {
+		return err
+	}
+	if actor == id {
+		return Invalid("ไม่สามารถปิดใช้งานบัญชีของตนเองได้")
+	}
+	before, err := snapshotRow(ctx, tx, "users", id)
+	if err != nil {
+		return err
+	}
+	if before == nil {
+		return ErrNotFound
+	}
+	if _, err = tx.Exec(ctx, `UPDATE users SET is_active=FALSE,updated_at=NOW() WHERE id=$1`, id); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE sessions SET revoked_at=NOW(),revoke_reason='account_deactivated' WHERE user_id=$1 AND revoked_at IS NULL`, id); err != nil {
+		return err
+	}
+	after, err := snapshotRow(ctx, tx, "users", id)
+	if err != nil {
+		return err
+	}
+	entry := audit.Entry{ActorID: &actor, Action: "user.deactivate", Entity: "user", EntityID: id.String()}
+	setAuditDiff(&entry, before, after)
+	if err = s.aud.LogTx(ctx, tx, entry); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // Activate re-enables a previously deactivated account.

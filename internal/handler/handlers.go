@@ -109,7 +109,7 @@ func (h *UserHandler) Update(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	// Users.Update revokes sessions in the role-update transaction.
+	// Role changes use ChangeRoles, which commits revocation with the audit.
 	return c.JSON(u)
 }
 
@@ -203,14 +203,7 @@ func (h *UserHandler) Deactivate(c *fiber.Ctx) error {
 	if err := h.Svc.Users.Deactivate(c.Context(), UserID(c), id); err != nil {
 		return err
 	}
-	// AccountGuard's live is_active read already blocks a deactivated user's
-	// next request regardless of this — see middleware.go — but revoking here
-	// too means the session row itself shows WHY (revoke_reason
-	// "account_deactivated") instead of leaving that only inferable from the
-	// users table's audit log.
-	if err := h.Svc.Sessions.RevokeAllForUser(c.Context(), id, "account_deactivated"); err != nil {
-		return err
-	}
+	// Deactivation, session revocation and audit commit together in Users.Deactivate.
 	return c.JSON(fiber.Map{"ok": true})
 }
 
