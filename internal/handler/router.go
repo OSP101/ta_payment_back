@@ -633,6 +633,9 @@ func MountAPI(api fiber.Router, svc *service.Container, tokens *auth.TokenServic
 	// Export
 	eh := &ExportHandler{Svc: svc}
 	authed.Post("/exports/terms/:id/monthly-payout.zip", adminOrStaff, heavyLimiter, editGuard, eh.MonthlyPayoutZip)
+	authed.Get("/exports/terms/:id/monthly-payout/preview", adminOrStaff, editGuard, eh.MonthlyPayoutPreview)
+	authed.Get("/exports/terms/:id/monthly-payout/history", adminOrStaff, editGuard, eh.MonthlyPayoutHistory)
+	authed.Post("/exports/monthly-payout/:id/download", adminOrStaff, heavyLimiter, editGuard, eh.MonthlyPayoutDownload)
 	authed.Post("/exports/course/:id.zip", RequireRole(rbac.RoleAdmin, rbac.RoleStaff), heavyLimiter, editGuard, eh.CourseZip)
 	// Admin-only escape hatch to undo an accidental export lock.
 	authed.Post("/exports/course/:id/unlock", RequireRole(rbac.RoleAdmin), editGuard, eh.UnlockCourse)

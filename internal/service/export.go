@@ -233,11 +233,11 @@ func (s *ExportService) buildExportRows(ctx context.Context, teachingCourseID uu
 		JOIN users u ON u.id = a.ta_id
 		LEFT JOIN ta_profiles tp ON tp.user_id = u.id
 		JOIN sections sec ON sec.id = a.section_id
-		LEFT JOIN work_logs wl ON wl.assignment_id = a.id
+		LEFT JOIN work_logs wl ON wl.assignment_id = a.id AND `+monthFilterSQL("wl.work_date", "$2")+`
 		WHERE r.teaching_course_id = $1
 		GROUP BY a.id, a.ta_id, tp.prefix, u.title, u.first_name, u.last_name, u.email,
 		         sec.track, sec.id, a.level, sec.sec_no
-		ORDER BY u.first_name, a.ta_id, (sec.track='regular') DESC, sec.sec_no`, teachingCourseID)
+		ORDER BY u.first_name, a.ta_id, (sec.track='regular') DESC, sec.sec_no`, teachingCourseID, months)
 	if err != nil {
 		return nil, err
 	}
@@ -393,6 +393,10 @@ func (s *ExportService) buildExportRows(ctx context.Context, teachingCourseID uu
 	for _, taID := range order {
 		agg := byTA[taID]
 		total := agg.payRegular + agg.paySpecial
+		// A monthly document must not carry a TA who only works in another month.
+		if len(months) > 0 && agg.hoursTotal == 0 && total == 0 {
+			continue
+		}
 		records = append(records, exportRow{
 			taID: agg.taID, fullName: agg.fullName, email: agg.email,
 			track: agg.track, level: agg.level,
@@ -520,9 +524,7 @@ func (s *ExportService) buildCourseZip(ctx context.Context, teachingCourseID uui
 	// TA in the course has an unapproved or incomplete profile — otherwise the
 	// coversheets ship with blank national-ID/bank fields and nobody notices
 	// until the finance office bounces the batch.
-	if err := s.validatePayoutReadiness(ctx, teachingCourseID); err != nil {
-		return nil, "", 0, err
-	}
+	// Document readiness is checked against the actual scoped claimants below.
 	// Pipeline gate: every stage — TA sent, lecturer approved, staff signed off
 	// — must be finished for every month before any of it becomes a claim
 	// document. This is checked on the way OUT, not just in the UI: downloading
@@ -546,6 +548,9 @@ func (s *ExportService) buildCourseZip(ctx context.Context, teachingCourseID uui
 
 	comp, err := s.buildExportRows(ctx, teachingCourseID, months)
 	if err != nil {
+		return nil, "", 0, err
+	}
+	if err := s.validatePayoutReadiness(ctx, comp.records); err != nil {
 		return nil, "", 0, err
 	}
 	// Locked months must still pay what their document said, TA by TA.
@@ -680,59 +685,16 @@ func (s *ExportService) buildCourseZip(ctx context.Context, teachingCourseID uui
 // produce a defective reimbursement document — missing profile row, profile
 // not yet approved by staff, or blank national-ID/bank fields — and refuses
 // the export with all offenders named in one message.
-func (s *ExportService) validatePayoutReadiness(ctx context.Context, teachingCourseID uuid.UUID) error {
-	// Readiness = an approved profile AND an approved creditor-form document.
-	//
-	// This used to test whether the bank columns were non-empty. Those columns
-	// no longer exist (PDPA, migration 0047): the account number lives only in
-	// the creditor-form PDF that ships with the finance package. So the honest
-	// question is "does that PDF exist and has staff approved it?" — which is
-	// also a stronger check, because a filled column never proved the document
-	// had been produced.
-	rows, err := s.pool.Query(ctx, `
-		SELECT DISTINCT u.first_name || ' ' || u.last_name,
-		       (p.user_id IS NULL),
-		       COALESCE(p.status::text, ''),
-		       NOT EXISTS (
-		           SELECT 1 FROM ta_documents d
-		           WHERE d.user_id = a.ta_id AND d.kind = 'creditor_form'
-		             AND d.superseded_at IS NULL AND d.status = 'approved')
-		FROM ta_request_assignments a
-		JOIN ta_requests r ON r.id = a.request_id AND r.status = 'approved'
-		JOIN users u ON u.id = a.ta_id
-		LEFT JOIN ta_profiles p ON p.user_id = a.ta_id
-		WHERE r.teaching_course_id = $1
-		  AND (p.user_id IS NULL
-		       OR p.status::text <> 'approved'
-		       OR NOT EXISTS (
-		           SELECT 1 FROM ta_documents d
-		           WHERE d.user_id = a.ta_id AND d.kind = 'creditor_form'
-		             AND d.superseded_at IS NULL AND d.status = 'approved'))
-		ORDER BY 1`, teachingCourseID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var offenders []string
-	for rows.Next() {
-		var name, status string
-		var noProfile, missingFields bool
-		if err := rows.Scan(&name, &noProfile, &status, &missingFields); err != nil {
+func (s *ExportService) validatePayoutReadiness(ctx context.Context, records []exportRow) error {
+	offenders := []string{}
+	for _, person := range records {
+		issue, err := payoutIssue(ctx, s.pool, person.taID)
+		if err != nil {
 			return err
 		}
-		reason := ""
-		switch {
-		case noProfile:
-			reason = "ยังไม่กรอกโปรไฟล์"
-		case status != "approved":
-			reason = "เอกสารยังไม่ผ่านการอนุมัติ"
-		case missingFields:
-			reason = "ยังไม่มีแบบฟอร์มเจ้าหนี้ที่อนุมัติแล้ว"
+		if issue != "" {
+			offenders = append(offenders, fmt.Sprintf("%s (%s)", person.fullName, issue))
 		}
-		offenders = append(offenders, fmt.Sprintf("%s (%s)", name, reason))
-	}
-	if err := rows.Err(); err != nil {
-		return err
 	}
 	if len(offenders) > 0 {
 		return Invalid("ส่งออกไม่ได้ ข้อมูล TA ไม่ครบหรือยังไม่ผ่านการตรวจ: " + strings.Join(offenders, ", "))

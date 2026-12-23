@@ -196,9 +196,10 @@ func TestPayRate_OnlyScheduledVersionsCanBeWithdrawn(t *testing.T) {
 	}
 }
 
-// Batch 5, finding 15 (export half): a class restored AFTER approval is caught
-// before the hours become a claim document.
-func TestExportBlockers_FlagApprovedHoursThatNowClashWithOwnClass(t *testing.T) {
+// Batch 5, finding 15: the later milestone lock prevents a normal timetable
+// edit from invalidating approved hours at all. Staff corrections with evidence
+// and review of already exported rows are exercised in timetable_revalidation_test.go.
+func TestExportBlockers_ApprovedHoursPreventNormalOwnClassChanges(t *testing.T) {
 	f := newFixture(t, fixtureOpts{})
 	f.addAppointmentOrder()
 	periodID := f.addSubmissionPeriod(currentMonthMM(), openDueDate(), "", false)
@@ -227,20 +228,27 @@ func TestExportBlockers_FlagApprovedHoursThatNowClashWithOwnClass(t *testing.T) 
 		t.Fatal("no clash before the timetable changes")
 	}
 
-	// The TA puts a class back over the approved hours.
+	// A normal TA save must be refused once work has been submitted. The old
+	// test expected this edit to succeed, predating the durable milestone lock.
 	d, err := timeutil.ParseDate(day(10))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ws := &WorkloadService{pool: f.Pool, aud: audit.New(f.Pool)}
-	if err := ws.ReplaceClasses(f.ctx, f.TAID, f.TermID, []ClassBlock{
+	err = ws.ReplaceClasses(f.ctx, f.TAID, f.TermID, []ClassBlock{
 		{CourseCode: "ZZ000", Kind: "lecture", DayOfWeek: 0, StartTime: "07:00", EndTime: "08:00"},
 		{CourseCode: "CLASH1", Kind: "lecture", DayOfWeek: int(d.Weekday()), StartTime: "10:00", EndTime: "12:00"},
-	}); err != nil {
-		t.Fatal(err)
+	})
+	wantRuleErr(t, err, 400, "มีการส่งบันทึกเวลาแล้ว")
+	classes, err := ws.ListClasses(f.ctx, f.TAID, f.TermID)
+	if err != nil || len(classes) != 1 || classes[0].CourseCode != "ZZ000" {
+		t.Fatalf("refused timetable change was not atomic: %+v, %v", classes, err)
 	}
-	if !hasClash() {
-		t.Fatal("approved hours overlapping the TA's current class must block the export")
+	if hasClash() {
+		t.Fatal("a refused timetable edit introduced an export clash")
+	}
+	if got := f.worklogStatusOf(t, f.AssignmentID); got != "approved" {
+		t.Fatalf("refused edit changed approved hours: %s", got)
 	}
 
 	// Once the month is exported it is frozen and no longer re-judged.

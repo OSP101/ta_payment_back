@@ -251,7 +251,7 @@ func editErrorStatus(err error) int {
 func editReadOnlyRequest(c *fiber.Ctx) bool {
 	// The same merge endpoint previews until commit=1, matching the handler.
 	// A successful preview must not consume the intent used to inspect again.
-	return editMergePreview(c) || editReadOnlyCommand(c.Path())
+	return (c.Method() == fiber.MethodPost && strings.HasSuffix(c.Route().Path, "/exports/monthly-payout/:id/download")) || editMergePreview(c) || editReadOnlyCommand(c.Path())
 }
 
 func editMergePreview(c *fiber.Ctx) bool {

@@ -141,6 +141,7 @@ func (f *tcFixture) assignTA(taID uuid.UUID, courseID, sectionID uuid.UUID, leve
 	assignID := uuid.New()
 	f.exec(`INSERT INTO ta_request_assignments (id, request_id, section_id, ta_id, level)
 	        VALUES ($1,$2,$3,$4,$5::study_level)`, assignID, reqID, sectionID, taID, level)
+	insertPayableWorkload(f.t, f.pool, assignID)
 	for _, d := range days {
 		start := fmt.Sprintf("%02d:00", 8+d%10)
 		end := fmt.Sprintf("%02d:00", 9+d%10)

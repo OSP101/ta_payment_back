@@ -83,9 +83,10 @@ func (h *ExportHandler) MonthlyPayoutZip(c *fiber.Ctx) error {
 	// An unchanged, locked month reprints the SAME combined archive.
 	var oldPath, oldName string
 	var oldVersion int
+	var oldID uuid.UUID
 	var originalCourses []uuid.UUID
 	var originalAt time.Time
-	err = conn.QueryRow(c.Context(), `SELECT file_path,file_name,version,course_ids,generated_at FROM monthly_payout_batches WHERE term_id=$1 AND year_month=$2 ORDER BY version DESC LIMIT 1`, termID, ym).Scan(&oldPath, &oldName, &oldVersion, &originalCourses, &originalAt)
+	err = conn.QueryRow(c.Context(), `SELECT file_path,file_name,version,course_ids,generated_at,id FROM monthly_payout_batches WHERE term_id=$1 AND year_month=$2 ORDER BY version DESC LIMIT 1`, termID, ym).Scan(&oldPath, &oldName, &oldVersion, &originalCourses, &originalAt, &oldID)
 	if err != nil && err != pgx.ErrNoRows {
 		return err
 	}
@@ -109,7 +110,11 @@ func (h *ExportHandler) MonthlyPayoutZip(c *fiber.Ctx) error {
 				return e
 			}
 			actor := UserID(c)
-			if e = h.Svc.Auditor.Log(c.Context(), audit.Entry{ActorID: &actor, Action: "export.month_reprint", Entity: "academic_term", EntityID: termID.String(), After: map[string]any{"month": ym, "formats": formats.Label()}}); e != nil {
+			var actorName string
+			if e = h.Svc.Pool.QueryRow(c.Context(), `SELECT trim(first_name||' '||last_name) FROM users WHERE id=$1`, actor).Scan(&actorName); e != nil {
+				return e
+			}
+			if e = h.Svc.Auditor.Log(c.Context(), audit.Entry{ActorID: &actor, Action: "export.month_reprint", Entity: "academic_term", EntityID: termID.String(), After: map[string]any{"month": ym, "formats": formats.Label(), "version": oldVersion, "batch_id": oldID, "actor_name": actorName}}); e != nil {
 				return e
 			}
 			c.Set("Content-Type", "application/zip")
@@ -156,28 +161,12 @@ func (h *ExportHandler) MonthlyPayoutZip(c *fiber.Ctx) error {
 			}
 		}
 	}()
-	// Preflight every course before the first lock. A pending lecturer, profile,
-	// appointment, or staff review on any course blocks the combined month.
-	blockers := []service.ExportBlocker{}
-	for _, id := range ids {
-		bs, e := h.Svc.Export.CourseExportBlockers(c.Context(), id, months)
-		if e != nil {
-			return e
-		}
-		blockers = append(blockers, bs...)
+	// Share the selected-month check with the visible read-only preview.
+	readiness, err := h.Svc.Export.MonthlyPayoutReadiness(c.Context(), termID, months)
+	if err != nil {
+		return err
 	}
-	for _, level := range []string{"undergrad", "graduate"} {
-		bs, e := h.Svc.Export.TermExportBlockers(c.Context(), termID, months, level)
-		if e != nil {
-			return e
-		}
-		for _, b := range bs {
-			if b.Kind != "not_exported" {
-				blockers = append(blockers, b)
-			}
-		}
-	}
-	if len(blockers) > 0 {
+	if len(readiness.Blockers) > 0 {
 		return service.Invalid("ยังตรวจสอบรายการของเดือนนี้ไม่ครบ กรุณาตรวจรายวิชาที่ค้างก่อนออกชุดเบิกรวม")
 	}
 
@@ -312,7 +301,7 @@ func (h *ExportHandler) MonthlyPayoutZip(c *fiber.Ctx) error {
 		if err = tx.QueryRow(c.Context(), `SELECT json_build_object('progress',(SELECT row_to_json(p) FROM document_progress p WHERE term_id=$1 AND fiscal_round=$2::int),'signatures',(SELECT json_agg(s) FROM signature_checklist s WHERE term_id=$1 AND fiscal_round=$2::int))`, termID, scope).Scan(&previous); err != nil {
 			return err
 		}
-		if err = h.Svc.Auditor.LogTx(c.Context(), tx, audit.Entry{ActorID: &actor, Action: "export.month_revision", Entity: "academic_term", EntityID: termID.String(), Before: json.RawMessage(previous), After: map[string]any{"month": ym, "version": version}}); err != nil {
+		if err = h.Svc.Auditor.LogTx(c.Context(), tx, audit.Entry{ActorID: &actor, Action: "export.month_revision", Entity: "academic_term", EntityID: termID.String(), Before: json.RawMessage(previous), After: map[string]any{"month": ym, "version": version, "batch_id": batchID, "actor_name": actorName}}); err != nil {
 			return err
 		}
 
@@ -323,7 +312,7 @@ func (h *ExportHandler) MonthlyPayoutZip(c *fiber.Ctx) error {
 			return err
 		}
 	}
-	if err = h.Svc.Auditor.LogTx(c.Context(), tx, audit.Entry{ActorID: &actor, Action: "export.month", Entity: "academic_term", EntityID: termID.String(), After: map[string]any{"month": ym, "version": version, "total_baht": total, "course_ids": ids, "formats": formats.Label()}}); err != nil {
+	if err = h.Svc.Auditor.LogTx(c.Context(), tx, audit.Entry{ActorID: &actor, Action: "export.month", Entity: "academic_term", EntityID: termID.String(), After: map[string]any{"month": ym, "version": version, "total_baht": total, "course_ids": ids, "formats": formats.Label(), "batch_id": batchID, "actor_name": actorName}}); err != nil {
 		return err
 	}
 	commitAttempted = true

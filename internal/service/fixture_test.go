@@ -376,6 +376,20 @@ func (f *fixture) declareReviewSlots(assignmentID uuid.UUID) {
 	}
 }
 
+// insertPayableWorkload completes a synthetic approved assignment used by
+// pricing/export tests. Like the main fixture, generous declared hours leave
+// payment rules under test free to bind. Keep the real database eligibility
+// triggers enabled: an approved lecture/lab log requires this workload form.
+func insertPayableWorkload(t *testing.T, pool *pgxpool.Pool, assignmentID uuid.UUID) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `INSERT INTO ta_workload_forms
+	 (id,assignment_id,attendance_hrs,lab_hrs,check_work_hrs,ug_other_hrs,
+	  help_teach_hrs,prep_hrs,grade_hrs,other_hrs)
+	 VALUES(gen_random_uuid(),$1,20,20,20,20,20,20,20,20)`, assignmentID); err != nil {
+		t.Fatalf("insert payable workload: %v", err)
+	}
+}
+
 func (f *fixture) insertAssignment(o fixtureOpts) uuid.UUID {
 	id := uuid.New()
 	f.exec(`INSERT INTO ta_request_assignments (id, request_id, section_id, ta_id, level)
@@ -558,6 +572,7 @@ func (f *fixture) secondTAOnSameCourse() uuid.UUID {
 	f.exec(`INSERT INTO ta_request_assignments (id, request_id, section_id, ta_id, level)
 	        VALUES ($1, $2, $3, $4, 'undergrad'::study_level)`,
 		assignID, reqID, f.SectionID, ta)
+	insertPayableWorkload(f.t, f.Pool, assignID)
 	f.declareReviewSlots(assignID)
 	f.exec(`INSERT INTO work_logs
 	          (id, assignment_id, work_date, start_time, end_time, hours, activity, status)
