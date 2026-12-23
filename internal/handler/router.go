@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -35,6 +36,23 @@ func Mount(app *fiber.App, svc *service.Container, tokens *auth.TokenService, r 
 // Login below sets a root-scoped "access_token" cookie, which a same-secret
 // demo token would collide with).
 func MountAPI(api fiber.Router, svc *service.Container, tokens *auth.TokenService, authMiddleware fiber.Handler, r *rbac.RBAC, aud *audit.Auditor) {
+	// Drain ordinary requests before restore, then reject new requests until it
+	// commits. Authentication runs after this gate so a waiting old session
+	// cannot perform a write against restored data. SSE does not hold a lock.
+	api.Use(func(c *fiber.Ctx) error {
+		if svc.DatabaseBackup == nil || (c.Method() == "POST" && strings.HasSuffix(c.Path(), "/settings/backup/restore")) {
+			return c.Next()
+		}
+		if !svc.DatabaseBackup.Access.TryRLock() {
+			return c.Status(503).JSON(fiber.Map{"error": "ระบบกำลังกู้คืนข้อมูล กรุณารอสักครู่แล้วเข้าสู่ระบบใหม่"})
+		}
+		if strings.HasSuffix(c.Path(), "/support/events") {
+			svc.DatabaseBackup.Access.RUnlock()
+			return c.Next()
+		}
+		defer svc.DatabaseBackup.Access.RUnlock()
+		return c.Next()
+	})
 	// Gate that fires only for pure-TA users whose ta_profile is not yet
 	// approved. Applied selectively below to feature endpoints; profile,
 	// documents, and account endpoints are left open so the TA can complete
@@ -361,6 +379,11 @@ func MountAPI(api fiber.Router, svc *service.Container, tokens *auth.TokenServic
 	authed.Get("/settings/documents", adminOrStaff, editGuard, dph.Get)
 	authed.Put("/settings/documents", adminOrStaff, editGuard, dph.Update)
 	msh := &MailSettingsHandler{Svc: svc}
+	backupH := &DatabaseBackupHandler{Svc: svc}
+	authed.Get("/settings/backup", adminOrStaff, editGuard, backupH.Status)
+	authed.Post("/settings/backup/export", adminOrStaff, heavyLimiter, editGuard, backupH.Export)
+	authed.Post("/settings/backup/preview", adminOrStaff, heavyLimiter, editGuard, backupH.Preview)
+	authed.Post("/settings/backup/restore", adminOrStaff, heavyLimiter, editGuard, backupH.Restore)
 	authed.Get("/mail-settings", adminOrStaff, editGuard, msh.Get)
 	authed.Put("/mail-settings", adminOrStaff, editGuard, msh.Update)
 	authed.Post("/mail-settings/preview", adminOrStaff, editGuard, msh.Preview)

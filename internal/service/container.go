@@ -54,6 +54,7 @@ type Container struct {
 	RegEnrolment      *RegEnrolmentService
 	Audit             *AuditService
 	MailSettings      *MailSettingsService
+	DatabaseBackup    *DatabaseBackupService
 	Support           *support.Service
 }
 
@@ -128,5 +129,6 @@ func NewContainer(pool *pgxpool.Pool, store storage.Store, mailer *mail.Mailer, 
 	c.Teaching.tdbm = c.TDBM
 	c.Teaching.requests = c.TARequest
 	c.MailSettings = &MailSettingsService{pool: pool, aud: auditor, mailer: mailer}
+	c.DatabaseBackup = &DatabaseBackupService{c: c, mailer: mail.New(cfg)}
 	return c
 }

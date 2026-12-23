@@ -28,6 +28,14 @@ func ConcurrentEdits(pool *pgxpool.Pool, secret string) fiber.Handler {
 		secret = "test-only-edit-snapshots"
 	}
 	return func(c *fiber.Ctx) error {
+		// Database backup/restore owns a database-wide lock and a fresh TOTP.
+		// The normal command connection must not keep edit_commands locked
+		// across a restore which atomically replaces that table as well.
+		for _, suffix := range []string{"/settings/backup/export", "/settings/backup/preview", "/settings/backup/restore"} {
+			if strings.HasSuffix(c.Route().Path, suffix) {
+				return c.Next()
+			}
+		}
 		method := c.Method()
 		actor := UserID(c)
 		mergePreview := editMergePreview(c)

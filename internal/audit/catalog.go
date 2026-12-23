@@ -292,6 +292,8 @@ var catalog = map[string]ActionInfo{
 	// ── Settings and housekeeping ───────────────────────────────────────────
 	"document_policy.update":  warn("แก้ไขอายุเก็บไฟล์และจำนวนดาวน์โหลดเอกสาร", CatSystem),
 	"mail_settings.update":    warn("แก้ไขการตั้งค่าอีเมลของระบบ", CatSystem),
+	"database.backup":         sensitive("ส่งสำรองฐานข้อมูลเข้ารหัสไปยังอีเมลของตนเอง"),
+	"database.restore":        danger("แทนที่ฐานข้อมูลจากไฟล์สำรอง", CatSystem),
 	"mail.delivery.queued":    system(ok("นำอีเมลเข้าคิวรอส่ง", CatComms)),
 	"mail.delivery.started":   system(ok("เริ่มประมวลผลการส่งอีเมล", CatComms)),
 	"mail.delivery.accepted":  system(ok("เซิร์ฟเวอร์ SMTP รับอีเมลแล้ว", CatComms)),
