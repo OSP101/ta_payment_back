@@ -36,7 +36,7 @@ func TestMonthlyProgressSeparatesMonthsAndLegacy(t *testing.T) {
 	for _, ym := range []string{"2569-06", "2569-07", "2569-10"} {
 		f.addPeriod(ym)
 	}
-	course, sec, _ := f.insertCourse(tcCourseOpts{Code: "CPMONTH", Curriculum: "CY", LectureHrs: 100})
+	course, sec, _ := f.insertCourse(tcCourseOpts{Code: "CP900002", Curriculum: "CY", LectureHrs: 100})
 	ta := f.newTA("รายเดือน", "undergrad")
 	f.assignTAOn(ta, course, sec, "undergrad", []string{"2026-06-08", "2026-07-06"})
 	svc := progressSvcTC(f)
@@ -95,7 +95,7 @@ func TestMonthlyGraduateSpecialPayableWithoutSubmission(t *testing.T) {
 	f := newTCFixture(t)
 	f.addPeriod("2569-06")
 	f.addPeriod("2569-07")
-	course, _, special := f.insertCourse(tcCourseOpts{Code: "CPGRADMONTH", Curriculum: "CY", LectureHrs: 100, Level: "graduate"})
+	course, _, special := f.insertCourse(tcCourseOpts{Code: "CP900003", Curriculum: "CY", LectureHrs: 100, Level: "graduate"})
 	f.exec(`UPDATE teaching_courses SET num_students_special=1000 WHERE id=$1`, course)
 	ta := f.newTA("เหมาจ่าย", "master")
 	f.assignTAOn(ta, course, special, "master", nil)

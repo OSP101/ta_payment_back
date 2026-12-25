@@ -86,15 +86,17 @@ type ExportPreviewRow struct {
 
 // ExportPreview is the JSON payload for GET /exports/course/:id/preview.
 type ExportPreview struct {
-	TeachingCourseID string  `json:"teaching_course_id"`
-	CourseCode       string  `json:"course_code"`
-	CourseNameTH     string  `json:"course_name_th"`
-	TermMonths       int     `json:"term_months"`
-	BudgetMax        float64 `json:"budget_max"`
-	TotalPay         float64 `json:"total_pay"`    // Σ pay_baht
-	TotalActual      float64 `json:"total_actual"` // Σ actual_paid
-	OverBudget       bool    `json:"over_budget"`
-	Prorated         bool    `json:"prorated"`
+	PeriodClosed     *bool    `json:"period_closed,omitempty"`
+	SelectedMonths   []string `json:"selected_months,omitempty"`
+	TeachingCourseID string   `json:"teaching_course_id"`
+	CourseCode       string   `json:"course_code"`
+	CourseNameTH     string   `json:"course_name_th"`
+	TermMonths       int      `json:"term_months"`
+	BudgetMax        float64  `json:"budget_max"`
+	TotalPay         float64  `json:"total_pay"`    // Σ pay_baht
+	TotalActual      float64  `json:"total_actual"` // Σ actual_paid
+	OverBudget       bool     `json:"over_budget"`
+	Prorated         bool     `json:"prorated"`
 	// Settlement names the months the budget could not reach. Sent to every
 	// screen that has to warn somebody, so the lecturer and the TA see the same
 	// months the export will actually drop.

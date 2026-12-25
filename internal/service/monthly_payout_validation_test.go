@@ -41,7 +41,7 @@ func TestMonthlyMoneyConservationAcrossChangingWeights(t *testing.T) {
 
 func TestMonthlyConcurrentLumpExportsCannotOverdrawWholeTerm(t *testing.T) {
 	f := newTCFixture(t)
-	course, _, _ := f.insertCourse(tcCourseOpts{Code: "CPRACE", Curriculum: "CY", LectureHrs: 100})
+	course, _, _ := f.insertCourse(tcCourseOpts{Code: "CP900004", Curriculum: "CY", LectureHrs: 100})
 	ta := f.newTA("race", "master")
 	actor := f.actor()
 	snap := func(ym string) *GradLumpSnapshot {
@@ -80,7 +80,7 @@ func TestMonthlyConcurrentLumpExportsCannotOverdrawWholeTerm(t *testing.T) {
 
 func TestMonthlyLumpRejectsAStaleRateBasis(t *testing.T) {
 	f := newTCFixture(t)
-	course, _, _ := f.insertCourse(tcCourseOpts{Code: "CPBASIS", Curriculum: "CY", LectureHrs: 100})
+	course, _, _ := f.insertCourse(tcCourseOpts{Code: "CP900005", Curriculum: "CY", LectureHrs: 100})
 	ta := f.newTA("basis", "master")
 	actor := f.actor()
 	snap := func(ym string, basis, amount float64) *GradLumpSnapshot {
@@ -98,7 +98,7 @@ func TestMonthlyClaimEligibilityPreservesApprovedHistoricalHours(t *testing.T) {
 	for _, kind := range []string{"dropped", "rejected"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newTCFixture(t)
-			course, sec, _ := f.insertCourse(tcCourseOpts{Code: "CPINACTIVE", Curriculum: "CY", LectureHrs: 100})
+			course, sec, _ := f.insertCourse(tcCourseOpts{Code: "CP900006", Curriculum: "CY", LectureHrs: 100})
 			ta := f.newTA("inactive", "undergrad")
 			assignment := f.assignTAOn(ta, course, sec, "undergrad", []string{"2026-06-01"})
 			if kind == "dropped" {
@@ -177,7 +177,7 @@ func TestMonthlyLumpFiguresAgreeAcrossClaimCoverAndBudgetSummary(t *testing.T) {
 func TestMonthlyNoLogLumpStillRequiresAppointmentAndDocuments(t *testing.T) {
 	f := newTCFixture(t)
 	f.addPeriod("2569-06")
-	course, _, special := f.insertCourse(tcCourseOpts{Code: "CPORDER", Curriculum: "CY", LectureHrs: 100})
+	course, _, special := f.insertCourse(tcCourseOpts{Code: "CP900007", Curriculum: "CY", LectureHrs: 100})
 	ta := f.newTA("appointment", "master")
 	f.assignTAOn(ta, course, special, "master", nil)
 	blockers, err := f.svc.CourseExportBlockers(f.ctx, course, []string{"2026-06"})

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	_ "image/jpeg" // registered for image.DecodeConfig (background size check)
 	_ "image/png"
@@ -3555,28 +3556,14 @@ func (h *ExportHandler) CourseZip(c *fiber.Ctx) error {
 	if err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid id")
 	}
-	// Resolve BEFORE anything uses it. An absent ?months= means "the whole
-	// term", and passing that through as nil made the batch ledger record SQL
-	// NULL — indistinguishable from a pre-split row, and invisible to the
-	// `months && $1` round predicates, which left whole-term exports flagged as
-	// still owing round 2 forever. See ExportService.ResolveCourseMonths.
-	months, err := h.Svc.Export.ResolveCourseMonths(c.Context(), id, monthsParam(c))
+	selection, err := h.Svc.Export.CoursePayoutSelection(c.Context(), id, monthsParam(c))
 	if err != nil {
 		return err
 	}
-	var termID uuid.UUID
-	if err := h.Svc.Pool.QueryRow(c.Context(), `SELECT term_id FROM teaching_courses WHERE id=$1`, id).Scan(&termID); err != nil {
-		return err
+	if !selection.PeriodClosed && !selection.Archived {
+		return service.Invalid("ยังไม่สิ้นสุดกรอบส่งเวลาของเดือนที่เลือก")
 	}
-	legacy, err := h.Svc.Export.LegacyPayoutMonths(c.Context(), termID)
-	if err != nil {
-		return err
-	}
-	for _, ym := range months {
-		if !legacy[ym] {
-			return service.Invalid("กรุณาออกชุดเบิกรวมประจำเดือนที่หน้าตรวจและส่งออกเอกสาร")
-		}
-	}
+	months := selection.Months
 	body, name, err := h.issueCourseZip(c, id, months, nil, "")
 	if err != nil {
 		return err
@@ -3627,72 +3614,56 @@ func (h *ExportHandler) issueCourseZip(c *fiber.Ctx, id uuid.UUID, months []stri
 	if err != nil {
 		return nil, "", err
 	}
-	actor := UserID(c)
-	// Lock every fully-approved (TA × month) in the course BEFORE the file leaves
-	// the server: downloading the ZIP IS the freeze point for the payout numbers
-	// (no digital signatures). This MUST NOT be best-effort — if the lock fails
-	// and we still shipped the file, finance would hold a payout document whose
-	// underlying worklogs stayed editable (file silently diverges from the DB).
-	// Fail the request instead so staff retries; months still being worked on
-	// stay editable and lock on a later re-export.
-	// The pack's per-(TA, month) figures are recorded with the lock, so the
-	// locked months are priced from what this file says from now on.
-	if _, err := h.Svc.SubmissionPeriods.MarkCourseExportedWithFigures(c.Context(), actor, id, months, builtFP, pack.Figures); err != nil {
+	prev, err := h.Svc.Export.CoursePreview(service.WithGradLumpSnapshot(c.Context(), pack.GradLumps), id, months)
+	if err != nil {
 		return nil, "", err
 	}
-	// The graduate-special lump each exported month carries is fixed from here
-	// on (grad_lump_ledger): a later month gaining weight must not shrink a
-	// month finance already has. Same rule as the lock above — not best-effort.
-	// It freezes the split THIS pack printed, and refuses (409, file not sent)
-	// if a concurrent export already froze different figures.
-	if err := h.Svc.Export.FreezeGradLumpSnapshot(c.Context(), actor, pack.GradLumps, months); err != nil {
+	filePath, _, err := h.Svc.Storage.Save("export_batches", name, bytes.NewReader(body))
+	if err != nil {
 		return nil, "", err
 	}
-	// Freeze section edits — this export is now the source of truth for the
-	// course's section list + student counts. Non-fatal if it fails; the numbers
-	// are already locked above and staff can mark sections manually if needed.
-	_ = h.Svc.Teaching.MarkExported(c.Context(), id)
-	// The export contains national IDs + bank details — audit who pulled it and
-	// when (PII access trail, M5). This one must NOT be best-effort: the file is
-	// about to leave the server carrying personal data, and an access trail with
-	// a hole in it is the failure the trail exists to prevent. Refusing here
-	// costs staff a retry; letting it through costs a PII disclosure nobody can
-	// account for afterwards.
-	if err := h.Svc.Auditor.Log(c.Context(), audit.Entry{ActorID: &actor, Action: "export.course", Entity: "teaching_course", EntityID: id.String(), IP: c.IP(), UserAgent: c.Get("User-Agent"), After: map[string]any{"formats": formats.Label()}}); err != nil {
-		return nil, "", err
-	}
-
-	// Keep the actual bytes so staff can re-download this exact file later
-	// (BatchDownload) instead of only seeing a history row with no file behind
-	// it. Best-effort like the Record below — a storage failure must not hide
-	// the (already-locked) zip the request came here for; the history row is
-	// simply left with an empty FilePath, which BatchDownload reports plainly.
-	filePath := ""
-	if key, _, serr := h.Svc.Storage.Save("export_batches", name, bytes.NewReader(body)); serr == nil {
-		filePath = key
-	} else {
-		return nil, "", serr
-	}
-	// Persist the batch so the dashboard can list history + budget snapshot.
-	// TotalBaht is the ACTUAL paid sum (Σ actual_paid after the pro-rata cap) so
-	// the recorded figure matches the ZIP the staff hands to finance — the old
-	// Budget.UsedBaht used different math and never reconciled with the file.
-	// Best-effort — a DB write failure must NOT hide the (already-locked) zip.
-	// Read with the pack's lump split so the recorded total is the file's.
-	if prev, perr := h.Svc.Export.CoursePreview(service.WithGradLumpSnapshot(c.Context(), pack.GradLumps), id, months); perr == nil {
-		_, recordErr := h.Svc.ExportBatches.Record(c.Context(), actor, service.ExportBatch{
-			TeachingCourseID: id,
-			FilePath:         filePath,
-			FileName:         name,
-			TACount:          taCount,
-			Months:           months,
-			TotalBaht:        prev.TotalActual,
-		})
-		if recordErr != nil {
-			return nil, "", recordErr
+	commitAttempted := false
+	defer func() {
+		if !commitAttempted {
+			_ = h.Svc.Storage.Delete(filePath)
 		}
-	} else {
-		return nil, "", perr
+	}()
+	tx, err := h.Svc.Pool.Begin(c.Context())
+	if err != nil {
+		return nil, "", err
+	}
+	defer tx.Rollback(c.Context())
+	actor := UserID(c)
+	var actorName string
+	if err = tx.QueryRow(c.Context(), `SELECT first_name||' '||last_name FROM users WHERE id=$1`, actor).Scan(&actorName); err != nil {
+		return nil, "", err
+	}
+	// The selected course's figures, locks, archive and audit commit together.
+	if _, err = h.Svc.SubmissionPeriods.MarkCourseExportedInTx(c.Context(), tx, actor, id, months, builtFP, pack.Figures, actorName); err != nil {
+		return nil, "", err
+	}
+	if err = h.Svc.Export.FreezeGradLumpSnapshotTx(c.Context(), tx, actor, pack.GradLumps, months); err != nil {
+		return nil, "", err
+	}
+	if _, err = h.Svc.ExportBatches.RecordTx(c.Context(), tx, actor, service.ExportBatch{TeachingCourseID: id, FilePath: filePath, FileName: name, TACount: taCount, Months: months, TotalBaht: prev.TotalActual}); err != nil {
+		return nil, "", err
+	}
+	if _, err = tx.Exec(c.Context(), `UPDATE teaching_courses SET exported_at=COALESCE(exported_at,now()) WHERE id=$1`, id); err != nil {
+		return nil, "", err
+	}
+	if err = h.Svc.Auditor.LogTx(c.Context(), tx, audit.Entry{ActorID: &actor, Action: "export.course", Entity: "teaching_course", EntityID: id.String(), IP: c.IP(), UserAgent: c.Get("User-Agent"), After: map[string]any{"formats": formats.Label(), "months": months, "actor_name": actorName}}); err != nil {
+		return nil, "", err
+	}
+	commitAttempted = true
+	if err = tx.Commit(c.Context()); err != nil {
+		return nil, "", err
+	}
+	if h.Svc.Notify != nil {
+		for _, row := range prev.Rows {
+			if ta, e := uuid.Parse(row.TAID); e == nil {
+				h.Svc.Notify.SendAction(c.Context(), ta, "ส่งออกเอกสารเบิกจ่ายรายเดือน", fmt.Sprintf("เจ้าหน้าที่ส่งออกเอกสารเบิกจ่ายรายวิชา %s ประจำเดือน %s แล้ว", prev.CourseCode, strings.Join(months, ", ")), "/ta/courses/"+id.String())
+			}
+		}
 	}
 
 	return delivery, formats.FileName(name), nil
@@ -3723,10 +3694,19 @@ func (h *ExportHandler) CoursePreview(c *fiber.Ctx) error {
 	if err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid id")
 	}
-	out, err := h.Svc.Export.CoursePreview(c.Context(), id, monthsParam(c))
+	selection, err := h.Svc.Export.CoursePayoutSelection(c.Context(), id, monthsParam(c))
 	if err != nil {
 		return err
 	}
+	out, err := h.Svc.Export.CoursePreview(c.Context(), id, selection.Months)
+	if err != nil {
+		return err
+	}
+	if (!selection.PeriodClosed || len(out.Rows) == 0) && !selection.Archived {
+		out.CanExport = false
+	}
+	out.PeriodClosed = &selection.PeriodClosed
+	out.SelectedMonths = selection.Months
 	return c.JSON(out)
 }
 

@@ -46,7 +46,7 @@ func TestMonthlyPayoutReprintsGraduateOnlyArchive(t *testing.T) {
 	exec(`INSERT INTO user_roles(user_id,role) VALUES($1,'staff')`, actor)
 	exec(`INSERT INTO academic_terms(id,academic_year,semester,starts_on,ends_on) VALUES($1,2569,1,'2026-06-01','2026-07-31')`, term)
 	exec(`INSERT INTO submission_periods(id,term_id,year_month,label,starts_on,due_date,is_closed) VALUES(gen_random_uuid(),$1,'2569-06','มิถุนายน 2569','2026-06-01','2026-06-30',true)`, term)
-	exec(`INSERT INTO teaching_courses(id,term_id,code,name_th,level,credits,lecture_hrs,lab_hrs,self_hrs) VALUES($1,$2,'CPTEST','test','graduate',3,3,0,0)`, course, term)
+	exec(`INSERT INTO teaching_courses(id,term_id,code,name_th,level,credits,lecture_hrs,lab_hrs,self_hrs) VALUES($1,$2,'CP900001','test','graduate',3,3,0,0)`, course, term)
 	exec(`INSERT INTO sections(id,teaching_course_id,sec_no,track) VALUES($1,$2,'1','special')`, section, course)
 	exec(`INSERT INTO ta_requests(id,teaching_course_id,lecturer_id,reimburse_scope,status) VALUES($1,$2,$3,'both','approved')`, request, course, actor)
 	exec(`INSERT INTO ta_request_assignments(id,request_id,section_id,ta_id,level) VALUES(gen_random_uuid(),$1,$2,$3,'master')`, request, section, ta)
