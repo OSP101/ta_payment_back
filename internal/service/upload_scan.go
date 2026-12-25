@@ -12,6 +12,21 @@ import (
 	"ta-payment-back/internal/audit"
 )
 
+// ScanRequiredUpload never treats a missing scanner as a successful scan.
+// Database restores require this even in non-production environments.
+func (c *Container) ScanRequiredUpload(ctx context.Context, actor uuid.UUID, kind, filename string, body []byte) error {
+	if c.AV == nil || !c.AV.Enabled() {
+		if err := c.Auditor.Log(ctx, audit.Entry{
+			ActorID: &actor, Action: "upload.scan_failed", Entity: kind,
+			After: map[string]any{"kind": kind, "filename": filename, "error": "scanner_not_configured"},
+		}); err != nil {
+			return err
+		}
+		return &UserError{Status: 503, Msg: "ระบบตรวจไวรัสยังไม่ได้ตั้งค่า จึงไม่อนุญาตให้นำเข้าไฟล์สำรอง กรุณาติดต่อผู้ดูแลระบบ"}
+	}
+	return c.ScanUpload(ctx, actor, kind, filename, body)
+}
+
 // ScanUpload คือด่านสแกนไวรัสด่านเดียวของระบบ ทุกเส้นทางที่รับไฟล์จากผู้ใช้
 // ต้องเรียกผ่านตรงนี้ — เดิม DocsService.scanUpload เป็นผู้เรียก ClamAV
 // รายเดียว ทำให้ไฟล์แนบประกาศ (ซึ่งถูกเสิร์ฟให้คนไม่มีบัญชีผ่าน

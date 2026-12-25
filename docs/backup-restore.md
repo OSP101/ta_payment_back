@@ -35,6 +35,16 @@ delivery cannot be guaranteed by the application.
 
 ## Restore guarantees and prerequisites
 
+ClamAV must be configured and available for imports. Each preview scans the
+uploaded ZIP before reading metadata. Each restore scans the ZIP again, verifies
+its signature/password/digest, then scans the decrypted `database.json` before
+parsing its records, taking database locks, sending the safety email, or replacing
+any data. Encrypted ZIP contents cannot be inspected during the initial ZIP scan;
+the confirmation dialog describes the second scan explicitly. Detections return
+422; a disabled or unavailable scanner returns 503. Both are audited without
+recording file contents or ZIP passwords. Export remains available independently
+of import scanning. Existing archive size/decompression limits still apply.
+
 Only archives signed by the same installation are accepted. Keep `PII_ENC_KEY`,
 `TOTP_ENC_KEY`, `TA_DOCS_ENC_KEY` and the primary `APP_BASE_URL` stable. Keys are
 never put in the archive. Column definitions, constraints and the migration version list must

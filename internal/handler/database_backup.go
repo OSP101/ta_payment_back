@@ -17,7 +17,8 @@ func (h *DatabaseBackupHandler) Status(c *fiber.Ctx) error {
 		return err
 	}
 	c.Set("Cache-Control", "no-store")
-	return c.JSON(fiber.Map{"mail_enabled": h.Svc.Mailer.Enabled() && !h.Svc.Cfg.IsDemoSlot, "restore_enabled": canRestore && !h.Svc.Cfg.IsDemoSlot, "max_zip_bytes": service.BackupMaxZipBytes, "log_days": 3})
+	avEnabled := h.Svc.AV != nil && h.Svc.AV.Enabled()
+	return c.JSON(fiber.Map{"mail_enabled": h.Svc.Mailer.Enabled() && !h.Svc.Cfg.IsDemoSlot, "restore_enabled": canRestore && avEnabled && !h.Svc.Cfg.IsDemoSlot, "antivirus_enabled": avEnabled, "max_zip_bytes": service.BackupMaxZipBytes, "log_days": 3})
 }
 
 func backupUpload(c *fiber.Ctx) ([]byte, error) {
@@ -68,7 +69,9 @@ func (h *DatabaseBackupHandler) Preview(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	m, err := h.Svc.DatabaseBackup.Preview(c.Context(), UserID(c), b)
+	ctx, cancel := context.WithTimeout(c.Context(), 50*time.Second)
+	defer cancel()
+	m, err := h.Svc.DatabaseBackup.Preview(ctx, UserID(c), b)
 	if err != nil {
 		return err
 	}

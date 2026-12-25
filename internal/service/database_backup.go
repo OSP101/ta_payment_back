@@ -415,6 +415,9 @@ func (s *DatabaseBackupService) Preview(ctx context.Context, actor uuid.UUID, da
 	if _, _, err := s.recipient(ctx, s.c.Pool, actor); err != nil {
 		return nil, err
 	}
+	if err := s.scanArchive(ctx, actor, data); err != nil {
+		return nil, err
+	}
 	m, _, err := s.readArchive(data)
 	if err != nil {
 		return nil, err
@@ -429,7 +432,14 @@ func (s *DatabaseBackupService) Preview(ctx context.Context, actor uuid.UUID, da
 	return &m, nil
 }
 
-func decodeBackupData(f *zip.File, password string, m BackupMetadata) ([]backupTable, error) {
+func (s *DatabaseBackupService) scanArchive(ctx context.Context, actor uuid.UUID, data []byte) error {
+	if len(data) == 0 || len(data) > BackupMaxZipBytes {
+		return Invalid("ไฟล์ ZIP ต้องมีขนาดไม่เกิน 18 MiB")
+	}
+	return s.c.ScanRequiredUpload(ctx, actor, "database_backup_zip", "backup.zip", data)
+}
+
+func readBackupPayload(f *zip.File, password string, m BackupMetadata) ([]byte, error) {
 	bad := Invalid("รหัส ZIP ไม่ถูกต้อง หรือข้อมูลสำรองไม่สมบูรณ์")
 	f.SetPassword(password)
 	r, err := f.Open()
@@ -445,9 +455,17 @@ func decodeBackupData(f *zip.File, password string, m BackupMetadata) ([]backupT
 	if hex.EncodeToString(digest[:]) != m.DataSHA256 {
 		return nil, bad
 	}
+	return b, nil
+}
+
+func decodeBackupData(f *zip.File, password string, m BackupMetadata) ([]backupTable, error) {
+	b, err := readBackupPayload(f, password, m)
+	if err != nil {
+		return nil, err
+	}
 	var tables []backupTable
 	if json.Unmarshal(b, &tables) != nil {
-		return nil, bad
+		return nil, Invalid("รหัส ZIP ไม่ถูกต้อง หรือข้อมูลสำรองไม่สมบูรณ์")
 	}
 	return tables, nil
 }
@@ -463,6 +481,9 @@ func (s *DatabaseBackupService) Restore(ctx context.Context, actor uuid.UUID, da
 	if err := s.c.MFA.VerifyStepUp(ctx, actor, code); err != nil {
 		return nil, err
 	}
+	if err := s.scanArchive(ctx, actor, data); err != nil {
+		return nil, err
+	}
 	m, f, err := s.readArchive(data)
 	if err != nil {
 		return nil, err
@@ -470,9 +491,16 @@ func (s *DatabaseBackupService) Restore(ctx context.Context, actor uuid.UUID, da
 	if m.ID != expectedID {
 		return nil, Invalid("ไฟล์เปลี่ยนไปจากที่ตรวจสอบ กรุณาเลือกไฟล์ใหม่")
 	}
-	tables, err := decodeBackupData(f, password, m)
+	payload, err := readBackupPayload(f, password, m)
 	if err != nil {
 		return nil, err
+	}
+	if err := s.c.ScanRequiredUpload(ctx, actor, "database_backup_payload", "database.json", payload); err != nil {
+		return nil, err
+	}
+	var tables []backupTable
+	if json.Unmarshal(payload, &tables) != nil {
+		return nil, Invalid("ข้อมูลสำรองไม่ถูกต้อง")
 	}
 	s.Access.Lock()
 	defer s.Access.Unlock()

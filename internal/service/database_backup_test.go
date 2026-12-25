@@ -8,12 +8,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/yeka/zip"
+	"ta-payment-back/internal/antivirus"
 	"ta-payment-back/internal/audit"
 	"ta-payment-back/internal/config"
 	appmail "ta-payment-back/internal/mail"
@@ -29,8 +32,150 @@ import (
 func backupTestService(t *testing.T, f *fixture, port int) *DatabaseBackupService {
 	t.Helper()
 	cfg := config.Config{AppBaseURL: "https://backup.test", PIIEncKey: "test-pii", TOTPEncKey: "test-totp", SMTPHost: "127.0.0.1", SMTPPort: port, SMTPEncryption: "none", MailFrom: "backup@example.test"}
-	c := &Container{Pool: f.Pool, Cfg: cfg, MFA: newTestMFAService(t, f.Pool), Auditor: audit.New(f.Pool)}
+	c := &Container{Pool: f.Pool, Cfg: cfg, MFA: newTestMFAService(t, f.Pool), Auditor: audit.New(f.Pool), AV: &fakeScanner{enabled: true}}
 	return &DatabaseBackupService{c: c, mailer: appmail.New(cfg)}
+}
+
+type backupRecordingScanner struct {
+	bodies [][]byte
+	failAt int
+	err    error
+}
+
+func (s *backupRecordingScanner) Enabled() bool { return true }
+func (s *backupRecordingScanner) Scan(_ context.Context, r io.Reader) error {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	s.bodies = append(s.bodies, b)
+	if len(s.bodies) == s.failAt {
+		return s.err
+	}
+	return nil
+}
+
+func TestDatabaseBackupAntivirusRejectsBeforePreviewOrRestore(t *testing.T) {
+	f := newFixture(t, fixtureOpts{})
+	port, messages := backupSMTP(t, false)
+	s := backupTestService(t, f, port)
+	ctx := context.Background()
+	tx, err := backupTx(ctx, s.c, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, payload, err := s.snapshot(ctx, tx, f.StaffID, "", "", "antivirus test")
+	tx.Rollback(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, password, err := s.archive(m, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`UPDATE users SET first_name='preserve-during-scan' WHERE id=$1`, f.TAID)
+	for _, tc := range []struct {
+		name    string
+		at      int
+		scanErr error
+		status  int
+	}{
+		{"infected-zip", 1, &antivirus.ErrInfected{Signature: "Test-Signature"}, 422},
+		{"zip-scanner-down", 1, errors.New("scanner unavailable"), 503},
+		{"infected-decrypted-payload", 2, &antivirus.ErrInfected{Signature: "Payload-Test-Signature"}, 422},
+		{"payload-scanner-down", 2, errors.New("scanner unavailable"), 503},
+		{"not-configured", 0, nil, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scanner := &backupRecordingScanner{failAt: tc.at, err: tc.scanErr}
+			if tc.at == 0 {
+				s.c.AV = antivirus.Disabled{}
+			} else {
+				s.c.AV = scanner
+			}
+			if tc.at < 2 {
+				preview, err := s.Preview(ctx, f.StaffID, archive)
+				var ue *UserError
+				if preview != nil || !errors.As(err, &ue) || ue.Status != tc.status {
+					t.Fatalf("preview not rejected: %v %v", preview, err)
+				}
+				scanner.bodies = nil
+			}
+			code := setTestTOTP(t, s.c.MFA, f.StaffID)
+			result, err := s.Restore(ctx, f.StaffID, archive, password, code, m.ID, "", "")
+			var ue *UserError
+			if result != nil || !errors.As(err, &ue) || ue.Status != tc.status {
+				t.Fatalf("restore not rejected: %v %v", result, err)
+			}
+			if len(scanner.bodies) != tc.at {
+				t.Fatalf("scan count=%d want=%d", len(scanner.bodies), tc.at)
+			}
+			if tc.at > 0 && !bytes.Equal(scanner.bodies[0], archive) {
+				t.Fatal("did not scan actual uploaded ZIP")
+			}
+			if tc.at == 2 && !bytes.Equal(scanner.bodies[1], payload) {
+				t.Fatal("did not scan actual decrypted payload")
+			}
+			var name string
+			if err = f.Pool.QueryRow(ctx, `SELECT first_name FROM users WHERE id=$1`, f.TAID).Scan(&name); err != nil || name != "preserve-during-scan" {
+				t.Fatalf("scan rejection changed database: %q %v", name, err)
+			}
+			select {
+			case <-messages:
+				t.Fatal("sent safety email despite rejected scan")
+			default:
+			}
+		})
+	}
+	var count int
+	if err = f.Pool.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE action IN ('upload.infected','upload.scan_failed')`).Scan(&count); err != nil || count != 8 {
+		t.Fatalf("missing rejection audit events: %d %v", count, err)
+	}
+	s.c.AV = &backupRecordingScanner{}
+	if _, err = s.Preview(ctx, f.StaffID, archive); err != nil {
+		t.Fatalf("clean ZIP rejected: %v", err)
+	}
+	code := setTestTOTP(t, s.c.MFA, f.StaffID)
+	s.c.AV = &backupRecordingScanner{}
+	if _, err = s.Restore(ctx, f.StaffID, archive, password, code, m.ID, "", ""); err != nil {
+		t.Fatalf("clean backup rejected: %v", err)
+	}
+	sc := s.c.AV.(*backupRecordingScanner)
+	if len(sc.bodies) != 2 || !bytes.Equal(sc.bodies[0], archive) || !bytes.Equal(sc.bodies[1], payload) {
+		t.Fatal("clean restore skipped one of the scans")
+	}
+}
+
+func TestDatabaseBackupLiveEncryptedArchiveScan(t *testing.T) {
+	addr := os.Getenv("CLAMAV_ADDR")
+	if addr == "" {
+		t.Skip("set CLAMAV_ADDR for live encrypted backup scan")
+	}
+	f := newFixture(t, fixtureOpts{})
+	port, _ := backupSMTP(t, false)
+	s := backupTestService(t, f, port)
+	s.c.AV = antivirus.New(addr, 30*time.Second)
+	ctx := context.Background()
+	tx, err := backupTx(ctx, s.c, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, payload, err := s.snapshot(ctx, tx, f.StaffID, "", "", "live scanner test")
+	tx.Rollback(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, password, err := s.archive(m, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Preview(ctx, f.StaffID, archive); err != nil {
+		t.Fatal(err)
+	}
+	code := setTestTOTP(t, s.c.MFA, f.StaffID)
+	if _, err = s.Restore(ctx, f.StaffID, archive, password, code, m.ID, "", ""); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func backupSMTP(t *testing.T, reject bool) (int, <-chan string) {
