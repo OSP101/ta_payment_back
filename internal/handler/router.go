@@ -745,6 +745,7 @@ func MountAPI(api fiber.Router, svc *service.Container, tokens *auth.TokenServic
 	aoH := &AdminOfficerHandler{Svc: svc}
 	authed.Get("/settings/admin-officers", editGuard, aoH.List)
 	authed.Post("/settings/admin-officers", adminOrStaff, editGuard, aoH.Upsert)
+	authed.Delete("/settings/admin-officers/:id", adminOrStaff, editGuard, aoH.Delete)
 
 	// Monthly submission periods (Phase 3): staff CRUD + TA-facing reminders.
 	spH := &SubmissionPeriodHandler{Svc: svc}

@@ -4,30 +4,22 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"ta-payment-back/internal/audit"
 )
 
-// AdminOfficer is one entry in the FIXED roster of administrative seats that
-// feed generated official documents (dean, vice deans, head of department,
-// ...). Staff assign or reassign who holds an existing seat via
-// /settings/admin-officers; the roster itself (which seats exist) is fixed —
-// there is no create or delete from this API, only Upsert against an
-// existing ID and List.
-//
-// FullName and AcademicPrefix are never typed directly — both are resolved
-// server-side from the linked UserID at save time (see Upsert and
-// userTitleToPrefix), so the roster can't drift into a name or prefix that
-// doesn't match the actual account. Title is likewise never client-supplied —
-// it is the seat's own fixed identity, read back from the row being updated.
+// AdminOfficer is a staff-maintained administrative position. Names and academic
+// prefixes are resolved from the linked account; an unassigned seat stays inactive.
 type AdminOfficer struct {
-	// ID identifies an EXISTING seat — Upsert requires it; there is no create.
-	ID             uuid.UUID `json:"id" validate:"required"`
-	UserID         uuid.UUID `json:"user_id" validate:"required"`
+	// An omitted ID creates a new position.
+	ID             uuid.UUID `json:"id"`
+	UserID         uuid.UUID `json:"user_id"`
 	AcademicPrefix string    `json:"academic_prefix"`
 	FullName       string    `json:"full_name"`
 	Title          string    `json:"title"`
@@ -128,42 +120,43 @@ func (s *AdminOfficerService) List(ctx context.Context, includeInactive, privile
 	return out, rows.Err()
 }
 
-// Upsert reassigns an EXISTING seat — who holds it (UserID) and whether it's
-// currently active. There is no create path: in.ID must name a real row, and
-// its Title is read back from that row rather than trusted from the client
-// (see the type's doc comment for why).
+// Upsert creates or edits a position, including its name and holder.
 func (s *AdminOfficerService) Upsert(ctx context.Context, actor uuid.UUID, in AdminOfficer) (*AdminOfficer, error) {
-	if in.ID == uuid.Nil {
-		return nil, Invalid("ตำแหน่งฝ่ายบริหารเป็นรายการคงที่ ไม่สามารถเพิ่มตำแหน่งใหม่ได้")
+	in.Title = strings.TrimSpace(in.Title)
+	if in.Title == "" || utf8.RuneCountInString(in.Title) > 255 {
+		return nil, Invalid("กรุณาระบุชื่อตำแหน่งไม่เกิน 255 ตัวอักษร")
 	}
-	if in.UserID == uuid.Nil {
-		return nil, Invalid("กรุณาเลือกบัญชีผู้ใช้ที่ต้องการมอบหมายตำแหน่งนี้")
+	creating := in.ID == uuid.Nil
+	action := "admin_officer.update"
+	if creating {
+		in.ID = uuid.New()
+		action = "admin_officer.create"
 	}
-	if err := s.pool.QueryRow(ctx, `SELECT title FROM admin_officers WHERE id=$1`, in.ID).Scan(&in.Title); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, Invalid("ไม่พบตำแหน่งฝ่ายบริหารนี้")
+	if in.UserID == uuid.Nil && in.IsActive {
+		return nil, Invalid("กรุณาเลือกผู้ดำรงตำแหน่งก่อนเปิดใช้งาน")
+	}
+	in.FullName, in.AcademicPrefix = "", ""
+	if in.UserID != uuid.Nil {
+		// FullName and AcademicPrefix always track the linked account — never the
+		// client's own text — so the roster can't say a different name or prefix
+		// than the account does.
+		var firstName, lastName string
+		var userTitle *string
+		if err := s.pool.QueryRow(ctx,
+			`SELECT first_name, last_name, title FROM users WHERE id=$1 AND deleted_at IS NULL`,
+			in.UserID).Scan(&firstName, &lastName, &userTitle); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, Invalid("ไม่พบบัญชีผู้ใช้ที่เลือก")
+			}
+			return nil, err
 		}
-		return nil, err
-	}
-	// FullName and AcademicPrefix always track the linked account — never the
-	// client's own text — so the roster can't say a different name or prefix
-	// than the account does.
-	var firstName, lastName string
-	var userTitle *string
-	if err := s.pool.QueryRow(ctx,
-		`SELECT first_name, last_name, title FROM users WHERE id=$1 AND deleted_at IS NULL`,
-		in.UserID).Scan(&firstName, &lastName, &userTitle); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, Invalid("ไม่พบบัญชีผู้ใช้ที่เลือก")
+		in.FullName = strings.TrimSpace(firstName + " " + lastName)
+		in.AcademicPrefix = ""
+		if userTitle != nil {
+			// documentAcademicPrefix, not a bare map lookup: a title outside the
+			// vocabulary used to come back "" and the signer printed with no rank.
+			in.AcademicPrefix = documentAcademicPrefix(*userTitle)
 		}
-		return nil, err
-	}
-	in.FullName = strings.TrimSpace(firstName + " " + lastName)
-	in.AcademicPrefix = ""
-	if userTitle != nil {
-		// documentAcademicPrefix, not a bare map lookup: a title outside the
-		// vocabulary used to come back "" and the signer printed with no rank.
-		in.AcademicPrefix = documentAcademicPrefix(*userTitle)
 	}
 	// Derived, so a client that posts it back cannot contradict the title.
 	in.IsDean = IsDeanTitle(in.Title)
@@ -174,14 +167,24 @@ func (s *AdminOfficerService) Upsert(ctx context.Context, actor uuid.UUID, in Ad
 	// documents, so the trail has to name the person it was taken FROM — not
 	// only the one it went to, which is all the request struct could say.
 	if err := writeAuditedRow(ctx, s.pool, s.aud,
-		audit.Entry{ActorID: &actor, Action: "admin_officer.reassign", Entity: "admin_officer", EntityID: in.ID.String()},
+		audit.Entry{ActorID: &actor, Action: action, Entity: "admin_officer", EntityID: in.ID.String()},
 		"admin_officers", in.ID,
 		func(tx pgx.Tx) error {
+			var userID any
+			if in.UserID != uuid.Nil {
+				userID = in.UserID
+			}
+			if creating {
+				_, err := tx.Exec(ctx, `INSERT INTO admin_officers
+      (id, user_id, academic_prefix, full_name, title, is_active)
+      VALUES ($1,$2,$3,$4,$5,$6)`, in.ID, userID, in.AcademicPrefix, in.FullName, in.Title, in.IsActive)
+				return err
+			}
 			res, err := tx.Exec(ctx, `
 				UPDATE admin_officers
-				SET user_id=$2, academic_prefix=$3, full_name=$4, is_active=$5, updated_at=NOW()
+				SET user_id=$2, academic_prefix=$3, full_name=$4, is_active=$5, title=$6, updated_at=NOW()
 				WHERE id=$1`,
-				in.ID, in.UserID, in.AcademicPrefix, in.FullName, in.IsActive)
+				in.ID, userID, in.AcademicPrefix, in.FullName, in.IsActive, in.Title)
 			if err != nil {
 				return err
 			}
@@ -196,4 +199,25 @@ func (s *AdminOfficerService) Upsert(ctx context.Context, actor uuid.UUID, in Ad
 		return nil, err
 	}
 	return &in, nil
+}
+
+// Delete preserves referenced seats: staff can deactivate them instead.
+func (s *AdminOfficerService) Delete(ctx context.Context, actor, id uuid.UUID) error {
+	err := writeAuditedRow(ctx, s.pool, s.aud,
+		audit.Entry{ActorID: &actor, Action: "admin_officer.delete", Entity: "admin_officer", EntityID: id.String()},
+		"admin_officers", id, func(tx pgx.Tx) error {
+			res, err := tx.Exec(ctx, `DELETE FROM admin_officers WHERE id=$1`, id)
+			if err != nil {
+				return err
+			}
+			if res.RowsAffected() == 0 {
+				return ErrNotFound
+			}
+			return nil
+		})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		return Invalid("ตำแหน่งนี้มีเอกสารอ้างอิงอยู่ กรุณาปิดใช้งานแทนการลบ")
+	}
+	return err
 }

@@ -4213,6 +4213,17 @@ func (h *AdminOfficerHandler) Upsert(c *fiber.Ctx) error {
 	return c.JSON(out)
 }
 
+func (h *AdminOfficerHandler) Delete(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "รหัสตำแหน่งไม่ถูกต้อง")
+	}
+	if err := h.Svc.AdminOfficers.Delete(c.Context(), UserID(c), id); err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"ok": true})
+}
+
 func firstNonEmpty(s ...string) string {
 	for _, v := range s {
 		if v != "" {
