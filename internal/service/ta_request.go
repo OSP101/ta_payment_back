@@ -545,6 +545,13 @@ func (s *TARequestService) createOrEdit(ctx context.Context, actor, lecturerID u
 	if err := lockTermRequests(ctx, tx, termID); err != nil {
 		return nil, err
 	}
+	// Reject insufficient special-track hours before replacing or inserting any
+	// request, including requests waiting for documents or a timetable.
+	for i, a := range in.Assignments {
+		if err := validateGraduateSpecialMinimum(ctx, tx, a.SectionIDs, perSection[i], levels[i], s.taName(ctx, a.TAID)); err != nil {
+			return nil, err
+		}
+	}
 	batchID := uuid.New()
 
 	// autoDecide takes a per-TA advisory lock, and every request here holds it
@@ -1323,6 +1330,10 @@ func (s *TARequestService) UpdateAssignmentWorkload(ctx context.Context, actor, 
 			in.LabHrs, in.LabOtherHrs, in.LabOtherDesc); err != nil {
 			return err
 		}
+	}
+
+	if err := validateEditedGraduateWorkload(ctx, tx, reqID, taID, level, name); err != nil {
+		return err
 	}
 
 	// An explicit staff correction becomes the new restoration baseline.
@@ -2339,6 +2350,7 @@ func (s *TARequestService) autoDecide(ctx context.Context, tx pgx.Tx, reqID uuid
 		taID, secID uuid.UUID
 		name        string
 		level       string
+		track       string
 		wl          WorkloadInput
 		// coGroup is non-zero when this section is taught in the same sitting
 		// as others in the request. Their hours are the SAME hours, so the
@@ -2346,7 +2358,7 @@ func (s *TARequestService) autoDecide(ctx context.Context, tx pgx.Tx, reqID uuid
 		coGroup int
 	}
 	arows, err := tx.Query(ctx, `
-		SELECT a.ta_id, a.section_id, u.first_name || ' ' || u.last_name, a.level::text,
+		SELECT a.ta_id, a.section_id, u.first_name || ' ' || u.last_name, a.level::text, sec.track::text,
 		       COALESCE(w.help_teach_hrs,0), COALESCE(w.prep_hrs,0),
 		       COALESCE(w.grade_hrs,0),      COALESCE(w.other_hrs,0),
 		       COALESCE(w.check_work_hrs,0), COALESCE(w.attendance_hrs,0),
@@ -2355,6 +2367,7 @@ func (s *TARequestService) autoDecide(ctx context.Context, tx pgx.Tx, reqID uuid
 		       COALESCE(a.cotaught_group, 0)
 		FROM ta_request_assignments a
 		JOIN users u ON u.id = a.ta_id
+		JOIN sections sec ON sec.id = a.section_id
 		LEFT JOIN ta_workload_forms w ON w.assignment_id = a.id
 		WHERE a.request_id = $1
 		ORDER BY a.ta_id, a.section_id`, reqID)
@@ -2365,7 +2378,7 @@ func (s *TARequestService) autoDecide(ctx context.Context, tx pgx.Tx, reqID uuid
 	taSections := map[uuid.UUID][]uuid.UUID{}
 	for arows.Next() {
 		var a asgRow
-		if err := arows.Scan(&a.taID, &a.secID, &a.name, &a.level,
+		if err := arows.Scan(&a.taID, &a.secID, &a.name, &a.level, &a.track,
 			&a.wl.HelpTeachHrs, &a.wl.PrepHrs, &a.wl.GradeHrs, &a.wl.OtherHrs,
 			&a.wl.CheckWorkHrs, &a.wl.AttendanceHrs, &a.wl.UGOtherHrs, &a.wl.LabHrs,
 			&a.wl.LabOtherHrs,
@@ -2486,6 +2499,22 @@ func (s *TARequestService) autoDecide(ctx context.Context, tx pgx.Tx, reqID uuid
 			return true
 		}
 		if t.level == "master" || t.level == "phd" {
+			var specialHours float64
+			hasSpecial := false
+			for _, a := range asgs {
+				if a.taID == t.id && a.track == "special" {
+					hasSpecial = true
+					specialHours += weeklyWorkloadTotal(a.wl, t.level)
+				}
+			}
+			if hasSpecial {
+				err := graduateSpecialMinimum(true, specialHours, t.name)
+				msg := fmt.Sprintf("%s ภาระงานภาคพิเศษรวม %.2f ชม./สัปดาห์ (อย่างน้อย 10 สำหรับเหมาจ่ายรายเดือน)", t.name, specialHours)
+				if err != nil {
+					msg = err.Error()
+				}
+				checks = append(checks, DecisionCheck{Rule: "graduate_special_workload", TAName: t.name, Passed: err == nil, Message: msg})
+			}
 			// Sum this TA's grad hours across all sections in this request.
 			var tot float64
 			for _, a := range asgs {

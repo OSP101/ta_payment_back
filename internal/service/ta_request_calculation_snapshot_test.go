@@ -25,7 +25,7 @@ func workloadCheck(t *testing.T, checks []DecisionCheck, passed bool, total stri
 func TestWorkloadPolicy_NewGraduateBoundaries(t *testing.T) {
 	for _, level := range []string{"master", "phd"} {
 		for _, track := range []string{"regular", "special"} {
-			for _, total := range []float64{0, 0.5, 12, 12.5, 13, 19.5, 20, 20.5, 21} {
+			for _, total := range []float64{0, 0.5, 6, 9.98, 10, 12, 19.5, 20, 20.5, 21} {
 				t.Run(fmt.Sprintf("%s/%s/%.1f", level, track, total), func(t *testing.T) {
 					rf := newRequestFixture(t, fixtureOpts{Level: level})
 					rf.exec(`UPDATE users SET study_level=$2::study_level WHERE id=$1`, rf.TAID, level)
@@ -36,6 +36,19 @@ func TestWorkloadPolicy_NewGraduateBoundaries(t *testing.T) {
 					res, err := rf.Req.Create(rf.ctx, rf.LecturerID, rf.inputFor([]SectionWorkload{
 						{SectionID: rf.SectionID, Workload: w}, {SectionID: second, Workload: w},
 					}, level))
+					if track == "special" && total < 10 {
+						if err == nil || !strings.Contains(err.Error(), "10 ชม.") {
+							t.Fatalf("expected special floor error, got %v", err)
+						}
+						var n int
+						if err := rf.Pool.QueryRow(rf.ctx, `SELECT count(*) FROM ta_requests WHERE teaching_course_id=$1`, rf.CourseID).Scan(&n); err != nil {
+							t.Fatal(err)
+						}
+						if n != 0 {
+							t.Fatalf("invalid request persisted: %d", n)
+						}
+						return
+					}
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -105,7 +118,7 @@ func TestWorkloadPolicy_UndergradRawInputsAreImmutable(t *testing.T) {
 	if doc.Version != 2 || len(doc.Sections) != 2 || len(doc.Sections[0].Schedules) == 0 || len(doc.Rates) == 0 {
 		t.Fatalf("incomplete source snapshot: %s", original)
 	}
-	if string(doc.Limits["graduate_min"]) != "null" || string(doc.Limits["graduate_max"]) != "20" {
+	if string(doc.Limits["graduate_min"]) != "null" || string(doc.Limits["graduate_max"]) != "20" || string(doc.Limits["graduate_special_min"]) != "10" || string(doc.Limits["graduate_special_min_scope"]) != `"special_sections_per_ta_per_course"` {
 		t.Fatalf("wrong graduate thresholds: %+v", doc.Limits)
 	}
 	total := doc.Sections[0].Workload.AttendanceHrs + doc.Sections[1].Workload.AttendanceHrs

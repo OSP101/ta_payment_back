@@ -28,7 +28,7 @@ func snapshotRequestCalculation(ctx context.Context, tx pgx.Tx, requestID, actor
             'schema_version', 1,
             'workload_rule_version', r.workload_rule_version,
             'billing_rule', 'merged_sittings_by_track_activity_v1',
-            'eligibility_limits', jsonb_build_object('graduate_min',NULL,'graduate_max',$4::integer,'undergraduate_min_exclusive',0),
+            'eligibility_limits', jsonb_build_object('graduate_min',NULL,'graduate_special_min',$5::numeric,'graduate_special_min_scope','special_sections_per_ta_per_course','graduate_max',$4::integer,'undergraduate_min_exclusive',0),
             'request', to_jsonb(r),
             'course', (SELECT to_jsonb(tc) FROM teaching_courses tc WHERE tc.id=r.teaching_course_id),
             'term', (SELECT to_jsonb(t) FROM academic_terms t JOIN teaching_courses tc ON tc.term_id=t.id WHERE tc.id=r.teaching_course_id),
@@ -50,6 +50,6 @@ func snapshotRequestCalculation(ctx context.Context, tx pgx.Tx, requestID, actor
                 JOIN teaching_courses tc ON tc.id=r.teaching_course_id AND tc.term_id=cs.term_id
                 WHERE cs.user_id IN (SELECT a.ta_id FROM ta_request_assignments a WHERE a.request_id=r.id)
             ), '[]'::jsonb)
-        ) FROM ta_requests r WHERE r.id=$1`, requestID, actor, event, gradWeeklyHourCap)
+        ) FROM ta_requests r WHERE r.id=$1`, requestID, actor, event, gradWeeklyHourCap, gradSpecialWeeklyMinimum)
 	return err
 }

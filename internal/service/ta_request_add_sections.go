@@ -272,6 +272,10 @@ func (s *TARequestService) addSections(ctx context.Context, actor uuid.UUID, pri
 		return nil, err
 	}
 
+	if err := validateGraduateSpecialMinimum(ctx, tx, all, per, level, name); err != nil {
+		return nil, err
+	}
+
 	if err := snapshotRequestCalculation(ctx, tx, reqID, actor, "before_add_sections"); err != nil {
 		return nil, err
 	}

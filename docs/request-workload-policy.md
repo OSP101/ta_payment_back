@@ -2,8 +2,12 @@
 
 New requests created by the application use `ta_requests.workload_rule_version = 2`.
 For eligibility, sum each section's declared workload for the TA's level, including
-sections taught simultaneously. Graduate declarations have no minimum and must not exceed 20
-hours/week for both regular and special tracks (updated 2026-12-18); undergraduates still need a positive total and per-section caps.
+sections taught simultaneously. Graduate special-track monthly compensation requires at least 10 declared
+hours/week, summed across only the same TA's special sections in the course.
+Regular hours cannot satisfy this minimum. The overall limit across both tracks
+remains 20 hours/week. Graduate regular-only hourly requests have no 10-hour
+minimum; undergraduates still need a positive total and per-section caps.
+This scope was explicitly confirmed by the requester on 2026-12-26.
 Payable-time feasibility, worklogs, rates, estimates, and settlement keep their
 existing shared-session billing rules. A declared workload total is not a promise
 of payable hours. In particular, graduate special-track payment remains a lump sum.
@@ -21,8 +25,10 @@ The application records submission before clash handling, the initial decision,
 and before/after workload edits and section additions. Workloads remain separate
 per section; deduplication never overwrites the original declaration.
 
-New snapshots record `graduate_min: null` and `graduate_max: 20`; existing snapshots
-retain their original thresholds. The current 20-hour ceiling applies when a
+New snapshots record `graduate_min: null`, `graduate_special_min: 10`,
+`graduate_special_min_scope: special_sections_per_ta_per_course` and
+`graduate_max: 20`; existing snapshots
+retain their original thresholds. The current special-track minimum and 20-hour ceiling apply when a
 request is next validated, including existing requests. Stored decisions are not
 proactively recalculated and historical snapshots are never rewritten.
 
@@ -57,7 +63,11 @@ append-only guards do not replace backups or protect against a database owner.
 
 Apply migration 0162, deploy the backend, then deploy the frontend. This avoids
 showing the new form total while the old backend still uses counted-once eligibility.
-No production deployment is included in this implementation.
+Release 1.2.55 adds the special-track minimum in application validation only;
+it needs no new migration. Create, whole-request edit, section addition, single
+section workload edits and explicit decision rechecks enforce the minimum.
+Failed mutations roll back as a unit. Existing payments and stored decisions
+are not automatically rewritten.
 
 Snapshot UPDATE, DELETE, and TRUNCATE are rejected by database triggers. Their
 request FK prevents deleting a request that still has retained evidence. Migration
