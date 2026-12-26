@@ -194,8 +194,8 @@ func TestBuildGradEvidenceWorkbook_LumpSplitsAcrossFiscalYearsWithoutDoubleBilli
 	oldSum := sumSpecialRow(t, oldBook, len(oldYear))
 	newSum := sumSpecialRow(t, newBook, len(newYear))
 
-	// graduate_special_lumpsum is 1000 in this fixture's rate table.
-	const lump = 1000.0
+	// The monthly rate is 1000 and the configured term has four paid months.
+	const lump = 4000.0
 	if oldSum >= lump {
 		t.Errorf("the มิ.ย.–ก.ย. document claims %.2f, which is the whole %.0f lump or more — "+
 			"ตุลาคม is claimed separately and would take the total over the per-term cap",
@@ -448,8 +448,8 @@ func TestBuildGradEvidenceWorkbook_SpecialMonthsSumToTheLump(t *testing.T) {
 	// 200 each, but an uneven split (1000/3 → 333.33 three times) totals 999.99
 	// unless the last month absorbs the remainder, and this document is
 	// reconciled against the real transfer.
-	if sum != 1000 {
-		t.Errorf("month columns sum to %.2f, want exactly 1000 — a split that does not "+
+	if sum != 4000 {
+		t.Errorf("month columns sum to %.2f, want exactly 4000 — a split that does not "+
 			"add back up bills a different figure than the payout transfers", sum)
 	}
 	// เหมาจ่าย has no hour or rate column: column E onward is money straight

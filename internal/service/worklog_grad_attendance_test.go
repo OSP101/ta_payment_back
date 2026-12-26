@@ -5,19 +5,9 @@ import (
 	"testing"
 )
 
-// เช็คชื่อ is billed for a SLICE of the lecture period, and how long that slice
-// runs depends on where the answer can come from.
-//
-// An undergrad's workload form states it as attendance_hrs and always has.
-// A graduate form has no such field — help_teach_hrs is a weekly BUDGET covering
-// บรรยาย and ปฏิบัติการ together, not a duration — so the trim could not run
-// there and the entire class period was billed instead. CP363205 charged 2 hours
-// against a signed form saying 1 and broke the very help_teach ceiling the row
-// was declared under, which is why its lecturer could not approve any month.
-//
-// A graduate's slice is therefore a flat one hour, set by the system (college
-// decision, 07/09/2026). Undergrad courses keep their declared figure: the
-// college has signed forms on both sides of this.
+// Graduate helping-teach uses the actual timetable duration, bounded by the
+// declared combined lecture/lab weekly hours. The 2569 form distinguishes
+// helping-teach from attendance duties; undergrads retain attendance_hrs.
 
 // twoHourLectureFixture builds an assignment whose lecture period runs longer
 // than the attendance duty, at the given level.
@@ -28,12 +18,12 @@ func twoHourLectureFixture(t *testing.T, level string) *fixture {
 			Workload: workloadHours{Attendance: 2, Lab: 3, CheckWork: 4, UGOther: 2},
 		})
 	}
-	return newFixture(t, fixtureOpts{
-		Level: level,
-		// ช่วยสอน 3 ชม./สัปดาห์ = เช็คชื่อ 1 + ปฏิบัติการ 2, ตรวจงาน 2 — CP363205's
-		// real ใบคำขอ once it was corrected against the signed timetable.
+	f := newFixture(t, fixtureOpts{
+		Level:    level,
 		Workload: workloadHours{HelpTeach: 3, Grade: 2, Other: 1, Prep: 2},
 	})
+	f.exec(`UPDATE section_schedules SET end_time = start_time + interval '2 hours' WHERE section_id=$1 AND kind='lecture'`, f.SectionID)
+	return f
 }
 
 // attendanceRows returns the generated เช็คชื่อ rows.
@@ -58,15 +48,11 @@ func attendanceRows(t *testing.T, f *fixture) []WorkLog {
 	return out
 }
 
-// THE REGRESSION, at the level that had it. A graduate's เช็คชื่อ was billed for
-// the whole class period.
-func TestAttendanceDuty_GraduateIsBilledOneHourNotTheWholePeriod(t *testing.T) {
+func TestAttendanceDuty_GraduateUsesActualPeriod(t *testing.T) {
 	f := twoHourLectureFixture(t, "phd")
 	for _, r := range attendanceRows(t, f) {
-		if math.Abs(r.Hours-1) > 0.01 {
-			t.Fatalf("เช็คชื่อ on %s billed %.1f hrs, want 1 — the class period is "+
-				"longer than the duty, and billing the whole of it both overstates "+
-				"the claim and breaks the weekly ceiling", r.WorkDate, r.Hours)
+		if math.Abs(r.Hours-2) > 0.01 {
+			t.Fatalf("graduate teaching %.1f hours, want actual 2", r.Hours)
 		}
 	}
 }
@@ -87,9 +73,7 @@ func TestAttendanceDuty_UndergradKeepsItsDeclaredLength(t *testing.T) {
 	}
 }
 
-// The billed hour sits at the END of the period, which is how the signed forms
-// read it ("17.00 - 18.00" of a 17.00–19.00 class is the first hour; the trim
-// keeps the row ending with the class).
+// Graduate generated time stays inside the actual two-hour period.
 func TestAttendanceDuty_TrimKeepsTheRowInsideItsPeriod(t *testing.T) {
 	f := twoHourLectureFixture(t, "phd")
 	for _, r := range attendanceRows(t, f) {
@@ -98,8 +82,8 @@ func TestAttendanceDuty_TrimKeepsTheRowInsideItsPeriod(t *testing.T) {
 		if !ok1 || !ok2 {
 			t.Fatalf("unparseable window %s-%s", r.StartTime, r.EndTime)
 		}
-		if em-sm != 60 {
-			t.Errorf("%s %s-%s spans %d minutes, want 60", r.WorkDate, r.StartTime, r.EndTime, em-sm)
+		if em-sm != 120 {
+			t.Errorf("%s %s-%s spans %d minutes, want 120", r.WorkDate, r.StartTime, r.EndTime, em-sm)
 		}
 	}
 }

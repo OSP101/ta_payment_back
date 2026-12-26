@@ -123,6 +123,8 @@ func TestMonthlyClaimEligibilityPreservesApprovedHistoricalHours(t *testing.T) {
 
 func TestMonthlyLumpFiguresAgreeAcrossClaimCoverAndBudgetSummary(t *testing.T) {
 	f := newTCFixture(t)
+	// Pin the TERM entitlement for this ledger-consistency test separately from the monthly rate.
+	f.exec(`UPDATE pay_rates SET grad_special_term_cap=1000`)
 	for _, ym := range []string{"2569-06", "2569-07", "2569-08"} {
 		f.addPeriod(ym)
 	}

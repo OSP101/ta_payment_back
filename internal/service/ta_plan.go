@@ -32,8 +32,10 @@ type PlanSection struct {
 	LectureHoursWeekly float64 `json:"lecture_hours_weekly"`
 	LabHoursWeekly     float64 `json:"lab_hours_weekly"`
 	// Periods that survive the calendar gates — what a TA can actually log.
-	LecturePeriods int `json:"lecture_periods"`
-	LabPeriods     int `json:"lab_periods"`
+	LectureMeetingsWeekly int `json:"lecture_meetings_weekly"`
+	LabMeetingsWeekly     int `json:"lab_meetings_weekly"`
+	LecturePeriods        int `json:"lecture_periods"`
+	LabPeriods            int `json:"lab_periods"`
 	// Distinct weeks in which the section meets at all. This is the
 	// multiplier for weekly duties (ตรวจงาน, อื่น ๆ) that are logged per week
 	// rather than per class period.
@@ -93,12 +95,13 @@ type PlanFacts struct {
 	} `json:"tracks"`
 	Existing []PlanExistingPerson `json:"existing"`
 	Rates    struct {
-		UndergradRegular       float64 `json:"undergrad_regular"`
-		UndergradSpecial       float64 `json:"undergrad_special"`
-		GraduateRegularHourly  float64 `json:"graduate_regular_hourly"`
-		GraduateSpecialLumpsum float64 `json:"graduate_special_lumpsum"`
-		UGSpecialMonthlyCap    float64 `json:"ug_special_monthly_cap"`
-		TermMonths             int     `json:"term_months"`
+		UndergradRegular             float64 `json:"undergrad_regular"`
+		UndergradSpecial             float64 `json:"undergrad_special"`
+		GraduateRegularHourly        float64 `json:"graduate_regular_hourly"`
+		GraduateSpecialLumpsum       float64 `json:"graduate_special_lumpsum"`
+		GraduateSpecialTermAllowance float64 `json:"graduate_special_term_allowance"`
+		UGSpecialMonthlyCap          float64 `json:"ug_special_monthly_cap"`
+		TermMonths                   int     `json:"term_months"`
 		// Weekly ceilings the request form enforces per duty (mirrors the
 		// backend caps the planner's default duty template must respect).
 		GradReviewHourCap float64 `json:"grad_review_hour_cap"`
@@ -176,6 +179,19 @@ func (s *ExportService) PlanFacts(ctx context.Context, courseID uuid.UUID) (*Pla
 		out.Rates.PlanMinStudentsPerTA = 15
 	}
 	out.Rates.GradReviewHourCap = gradReviewHourCap
+
+	allowance, err := gradLumpInForce(ctx, s.pool, courseID)
+	if err != nil {
+		return nil, err
+	}
+	out.Rates.GraduateSpecialTermAllowance = allowance
+	var courseMonths int
+	if err := s.pool.QueryRow(ctx, `SELECT months FROM academic_terms t JOIN teaching_courses tc ON tc.term_id=t.id WHERE tc.id=$1`, courseID).Scan(&courseMonths); err != nil {
+		return nil, err
+	}
+	if courseMonths > 0 {
+		out.Rates.TermMonths = courseMonths
+	}
 
 	// Pools.
 	if s.budget != nil {
@@ -336,8 +352,10 @@ func (s *ExportService) walkSection(
 		schs = append(schs, x)
 		if x.kind == "lab" {
 			ps.LabHoursWeekly += x.hours
+			ps.LabMeetingsWeekly++
 		} else {
 			ps.LectureHoursWeekly += x.hours
+			ps.LectureMeetingsWeekly++
 		}
 	}
 	rows.Close()

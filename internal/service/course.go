@@ -38,7 +38,7 @@ type PayRate struct {
 	UndergradSpecial float64   `json:"undergrad_special" validate:"gte=0"` // hourly, ประกาศ 1080/2565 = 50 ฿/hr
 	// Deprecated: kept for rollback safety. Payment/budget now read GraduateRegularHourly.
 	GraduateRegular        float64 `json:"graduate_regular" validate:"gte=0"`
-	GraduateSpecialLumpsum float64 `json:"graduate_special_lumpsum" validate:"gte=0"` // whole-term lump per TA × course, ประกาศ = 4,000 ฿/ภาค
+	GraduateSpecialLumpsum float64 `json:"graduate_special_lumpsum" validate:"gte=0"` // monthly graduate-special rate per TA/course; 2569 request form = 4,000 ฿/เดือน
 	// Undergrad budget formula constants (from historical Excel workbook):
 	UGLectureHoursPerCredit float64 `json:"ug_lecture_hours_per_credit" validate:"gte=0"`
 	UGLabHoursPerCredit     float64 `json:"ug_lab_hours_per_credit" validate:"gte=0"`

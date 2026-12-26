@@ -847,12 +847,6 @@ type DailyCapSkip struct {
 	Existing float64 `json:"existing_baht"`
 }
 
-// attendanceDutyHours is how long เช็คชื่อ is billed for inside a lecture period,
-// whatever the period's length and whatever the TA's level. Taking the register
-// happens at the start of a class, not throughout it, and the college's signed
-// claim forms bill it as one hour.
-const attendanceDutyHours float64 = 1.0
-
 func (s *WorkLogService) Generate(ctx context.Context, actor, assignmentID uuid.UUID) (*GenerateResult, error) {
 	ac, err := s.assertTAOwnsAssignment(ctx, actor, assignmentID)
 	if err != nil {
@@ -1435,22 +1429,27 @@ func (s *WorkLogService) Generate(ctx context.Context, actor, assignmentID uuid.
 			// otherwise a 2-hour makeup billed as "เช็คชื่อ" doubled the declared
 			// one-hour attendance duty from the signed ใบคำขอ.
 			//
-			// (07/09/2026) The trim used to run for undergrads only and read its
-			// length from WeeklyCapLecture, which for a graduate is
-			// help_teach_hrs — a COMBINED lecture+lab weekly ceiling. That is a
-			// budget, not a duration: trimming to it would bill the lab's hours
-			// as attendance, so grad rows were left at the full class period
-			// instead. CP363205 then billed 2 hours against a signed form saying
-			// 1 and broke the very help_teach ceiling it was declared under,
-			// which is why its lecturer could not approve any month at all.
-			// AttendanceDutyHrs is the duration proper — the form's own
-			// attendance_hrs for an undergrad, a flat hour for a graduate — so
-			// the rule now applies to both without confusing the two ideas.
+			// Graduate helping-teach duties use the actual class window. Their
+			// combined lecture/lab declaration is enforced by the weekly bucket.
 			if sc.kind == "lecture" &&
 				ac.AttendanceDutyHrs > 0 && ac.AttendanceDutyHrs < rowHours-0.01 {
 				if em, ok := parseHM(rowEnd); ok {
 					rowStart = hhmm(em - int(ac.AttendanceDutyHrs*60+0.5))
 					rowHours = ac.AttendanceDutyHrs
+				}
+			}
+			if ac.WeeklyLectureLabShared && ac.HasWorkloadForm {
+				wk := weekStart(useDate).Format("2006-01-02") + "|" + bucketByActivity[sc.kind].label
+				available := ac.WeeklyCapLecture - weeklyHrs[wk]
+				if available <= 0.001 {
+					skippedByWeeklyCap[bucketByActivity[sc.kind].label]++
+					continue
+				}
+				if rowHours > available {
+					if em, ok := parseHM(rowEnd); ok {
+						rowHours = available
+						rowStart = hhmm(em - int(available*60+0.5))
+					}
 				}
 			}
 			// This period's hours, used by the holiday overlap tests and reused
@@ -2702,12 +2701,18 @@ func (s *WorkLogService) PayRateFor(ctx context.Context, actor, assignmentID uui
 	grad := ac.Level == "master" || ac.Level == "phd"
 	if grad && ac.Track == "special" {
 		out.IsLumpsum = true
-		// Same LEAST(...) the real settlement bills (see budget.go) — the
-		// term cap exists so a course that raised its own lumpsum figure
-		// can't be billed above the college-wide ceiling.
-		_ = s.pool.QueryRow(ctx, `
-			SELECT LEAST(graduate_special_lumpsum, grad_special_term_cap)
-			FROM `+payRatesInForce+``).Scan(&out.LumpsumBaht)
+		nominal, err := gradLumpInForce(ctx, s.pool, ac.TeachingCourseID)
+		if err != nil {
+			return nil, err
+		}
+		out.LumpsumBaht = nominal
+		frozen, err := loadFrozenGradLump(ctx, s.pool, ac.TeachingCourseID, actor)
+		if err != nil {
+			return nil, err
+		}
+		if frozen.any() {
+			out.LumpsumBaht = frozen.basis
+		}
 		return out, nil
 	}
 	out.RatePerHour = s.assignmentRate(ctx, assignmentID)

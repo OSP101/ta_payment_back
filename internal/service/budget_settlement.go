@@ -602,12 +602,10 @@ func (s *ExportService) settleAs(
 		"special": slotLedger(costs, "special"),
 	}
 
-	// Graduate-special is a flat term lump, not monthly, so it cannot be cut by
-	// month — it is committed off the top of the special pool. A grad-special TA
-	// either holds the appointment or does not — eligibility is just an approved
-	// assignment; grad-special TAs no longer log work_logs at all (the system
-	// computes their pay automatically from the regular track's class schedule),
-	// so there is nothing left to gate on there.
+	// Graduate-special is a monthly allowance within the configured term cap.
+	// Reserve the aggregate from the special pool before hourly work; the
+	// shared monthly ledger enforces each month's ceiling and preserves issued
+	// amounts. Eligibility remains an approved, active special assignment.
 	var gradSpecialTAs int
 	if err := s.pool.QueryRow(ctx, `
 		SELECT COUNT(DISTINCT a.ta_id)
@@ -620,11 +618,10 @@ func (s *ExportService) settleAs(
 		courseID).Scan(&gradSpecialTAs); err != nil {
 		return nil, err
 	}
-	// graduate_special_lumpsum IS the whole-term-per-course figure (2026 meeting
-	// correction), not a monthly rate — do not multiply by termMonths.
-	gradLump := pr.GraduateSpecialLumpsum
-	if pr.GradSpecialTermCap > 0 && gradLump > pr.GradSpecialTermCap {
-		gradLump = pr.GradSpecialTermCap
+	// Convert the monthly rate with the course term months and configured cap.
+	gradLump, err := gradLumpInForce(ctx, s.pool, courseID)
+	if err != nil {
+		return nil, err
 	}
 	allocations, err := s.gradLumpAllocations(ctx, courseID, gradLump)
 	if err != nil {

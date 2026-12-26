@@ -11,7 +11,7 @@ import (
 )
 
 // grad_special_schedule.go estimates how a grad-special TA's flat term lump
-// (pay_rates.graduate_special_lumpsum, a whole-term-per-course figure) should
+// (pay_rates.graduate_special_lumpsum, a monthly per-person rate) should
 // be split across the term's calendar months.
 //
 // Per the 2026 staff meeting: grad-special TAs no longer log their own hours
@@ -239,7 +239,14 @@ func (s *ExportService) gradLumpSplit(
 		}
 		open = withoutFrozen(even, frozen)
 	}
-	out := placeLump(remaining, open)
+	var monthly float64
+	if err := q.QueryRow(ctx, `SELECT graduate_special_lumpsum FROM `+payRatesInForce).Scan(&monthly); err != nil {
+		return nil, 0, err
+	}
+	out := placeMonthlyLump(remaining, monthly, open)
+	if sumMonths(out, nil)+0.005 < remaining {
+		return nil, 0, Conflict("จำนวนเดือนที่เบิกได้ไม่พอจัดสรรยอดเหมาจ่ายภายใต้เพดานรายเดือน กรุณาตรวจสอบภาคเรียนและเอกสารเดิม")
+	}
 	for ym, v := range frozen.months {
 		out[ym] = v
 	}
@@ -383,6 +390,41 @@ func monthlyLumpWeights(all []TermMonth, actual, planned map[string]float64) map
 			w = 1
 		}
 		out[m.YearMonth] = w
+	}
+	return out
+}
+
+// placeMonthlyLump retains the calendar weighting but caps every unissued month
+// at the monthly rate. Excess weight spills to the remaining months. Issued
+// months are added unchanged by gradLumpSplit.
+func placeMonthlyLump(amount, monthly float64, weights map[string]float64) map[string]float64 {
+	out := map[string]float64{}
+	open := map[string]float64{}
+	for ym, w := range weights {
+		if w > 0 {
+			open[ym] = w
+		}
+	}
+	if monthly <= 0 {
+		return out
+	}
+	for amount > 0.005 && len(open) > 0 {
+		proposal := placeLump(amount, open)
+		capped := false
+		for ym, v := range proposal {
+			if v > monthly {
+				out[ym] = monthly
+				amount = round2(amount - monthly)
+				delete(open, ym)
+				capped = true
+			}
+		}
+		if !capped {
+			for ym, v := range proposal {
+				out[ym] = v
+			}
+			break
+		}
 	}
 	return out
 }

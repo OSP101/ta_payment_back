@@ -1391,9 +1391,9 @@ func (s *ExportService) collectCombinedBook(ctx context.Context, courseID uuid.U
 	if err != nil {
 		return nil, err
 	}
-	gradLump := pr.GraduateSpecialLumpsum
-	if pr.GradSpecialTermCap > 0 && gradLump > pr.GradSpecialTermCap {
-		gradLump = pr.GradSpecialTermCap
+	gradLump, err := gradLumpInForce(ctx, s.pool, courseID)
+	if err != nil {
+		return nil, err
 	}
 	for _, taID := range gradSpecialTAs {
 		gradSpecialSet[taID] = true

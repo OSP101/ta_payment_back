@@ -71,7 +71,7 @@ func (s *ExportService) ownLumpCompensation(ctx context.Context, courseID, ta uu
 	if !holder {
 		return out, nil
 	}
-	nominal, err := gradLumpInForce(ctx, s.pool)
+	nominal, err := gradLumpInForce(ctx, s.pool, courseID)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +93,11 @@ func (s *ExportService) ownLumpCompensation(ctx context.Context, courseID, ta uu
 	}
 	// Compare the pre-budget rate only on open months. An issued document
 	// never acquires a different historical rate after a settings change.
-	earned := placeLump(math.Max(0, nominal-frozen.total), withoutFrozen(weights, frozen))
+	var monthly float64
+	if err := s.pool.QueryRow(ctx, `SELECT graduate_special_lumpsum FROM `+payRatesInForce).Scan(&monthly); err != nil {
+		return nil, err
+	}
+	earned := placeMonthlyLump(math.Max(0, nominal-frozen.total), monthly, withoutFrozen(weights, frozen))
 	for ym, amount := range frozen.months {
 		earned[ym] = amount
 	}

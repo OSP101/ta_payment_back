@@ -352,11 +352,10 @@ func (s *ExportService) buildExportRows(ctx context.Context, teachingCourseID uu
 	// TAs no longer log work_logs at all (2026 meeting: the system computes
 	// their pay automatically), so hoursTotal is expected to be 0 for them and
 	// must NOT gate whether they get paid.
-	// graduate_special_lumpsum IS the whole-term-per-course figure — no month
-	// multiplication.
-	gradLump := pr.GraduateSpecialLumpsum
-	if pr.GradSpecialTermCap > 0 && gradLump > pr.GradSpecialTermCap {
-		gradLump = pr.GradSpecialTermCap
+	// graduate_special_lumpsum is a monthly rate converted to the course term allowance.
+	gradLump, err := gradLumpInForce(ctx, s.pool, teachingCourseID)
+	if err != nil {
+		return nil, err
 	}
 	// Flat per term, so a month filter cannot select it — each holder's lump
 	// is dated by their own approved special-track hours (gradLumpByMonth) and

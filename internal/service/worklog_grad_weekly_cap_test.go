@@ -20,10 +20,8 @@ import (
 func TestGenerate_GradWeeklySharedCapStopsLectureLabOvercommit(t *testing.T) {
 	f := newFixture(t, fixtureOpts{
 		Level: "master",
-		// help_teach_hrs=2: lecture trims to the flat 1h attendance duty,
-		// leaving only 1h of budget — not enough for the 3h lab, so the lab
-		// row for that week must be skipped rather than created and later
-		// rejected at approval.
+		// Two declared hours: the three-hour lecture is shortened to the
+		// remaining shared budget; the later lab is skipped for that week.
 		Workload: workloadHours{HelpTeach: 2},
 	})
 	res, err := f.Svc.Generate(f.ctx, f.TAID, f.AssignmentID)

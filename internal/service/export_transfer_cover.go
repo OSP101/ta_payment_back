@@ -308,11 +308,11 @@ func (s *ExportService) buildTransferCoverSheets(ctx context.Context, termID uui
 		if err != nil {
 			return nil, nil, err
 		}
-		// graduate_special_lumpsum IS the whole-term-per-course figure (2026
-		// meeting correction) — no month multiplication.
-		gradLump := pr.GraduateSpecialLumpsum
-		if pr.GradSpecialTermCap > 0 && gradLump > pr.GradSpecialTermCap {
-			gradLump = pr.GradSpecialTermCap
+		// graduate_special_lumpsum is a monthly rate converted to the course term allowance (2026
+		// meeting forms); the shared rule includes the term-month multiplier.
+		gradLump, err := gradLumpInForce(ctx, s.pool, courseID)
+		if err != nil {
+			return nil, nil, err
 		}
 		// The graduate-special lump is a flat TERM figure with no คาบ behind it,
 		// so slicing by month cannot filter it — each holder's lump is dated by

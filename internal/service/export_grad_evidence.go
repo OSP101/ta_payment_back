@@ -721,9 +721,9 @@ func (s *ExportService) collectGradEvidence(ctx context.Context, courseID uuid.U
 	for _, id := range ids {
 		gradSpecial[id] = true
 	}
-	gradLump := pr.GraduateSpecialLumpsum
-	if pr.GradSpecialTermCap > 0 && gradLump > pr.GradSpecialTermCap {
-		gradLump = pr.GradSpecialTermCap
+	gradLump, err := gradLumpInForce(ctx, s.pool, courseID)
+	if err != nil {
+		return nil, err
 	}
 	// Each holder's lump on the months, by their own approved special-track
 	// hours (gradLumpByMonth). `weights` keeps the union of months any lump
@@ -900,7 +900,6 @@ func (s *ExportService) collectGradEvidence(ctx context.Context, courseID uuid.U
 	}
 	return d, nil
 }
-
 
 // courseCalendarMonths lists every "YYYY-MM" the course spans, from its own
 // dates or the term's when the course leaves them blank — the same range

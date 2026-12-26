@@ -107,7 +107,7 @@ func gradSpecialHolderIDs(ctx context.Context, q ledgerQuerier, courseID uuid.UU
 type GradLumpSnapshot struct {
 	CourseID uuid.UUID
 	// Lump is the whole-term lump offered to holders nothing is frozen for yet
-	// (LEAST(lumpsum, term cap) of the rate in force).
+	// (monthly rate × course months, bounded by the term cap).
 	Lump float64
 
 	mu       sync.Mutex
@@ -124,19 +124,32 @@ func copyMonths(m map[string]float64) map[string]float64 {
 	return out
 }
 
-// gradLumpInForce is the per-term lump every document computes from the rate
-// in force: the lump sum, capped by the per-term ceiling when one is set.
-func gradLumpInForce(ctx context.Context, q ledgerQuerier) (float64, error) {
-	var lumpsum, termCap float64
-	if err := q.QueryRow(ctx,
-		`SELECT graduate_special_lumpsum, grad_special_term_cap FROM `+payRatesInForce).
-		Scan(&lumpsum, &termCap); err != nil {
+// gradLumpInForce converts the monthly graduate-special rate to a term
+// allowance, bounded by the existing configured term ceiling. The 2569 request
+// forms explicitly state 4,000 baht/person/month. Frozen ledger bases are kept
+// by gradLumpSplit and are never recalculated here.
+func gradLumpInForce(ctx context.Context, q ledgerQuerier, courseID uuid.UUID) (float64, error) {
+	var monthly, termCap float64
+	var months int
+	err := q.QueryRow(ctx, `SELECT pay_rates.graduate_special_lumpsum, pay_rates.grad_special_term_cap,
+ COALESCE(NULLIF(t.months,0),pay_rates.term_months)
+ FROM teaching_courses tc JOIN academic_terms t ON t.id=tc.term_id
+ CROSS JOIN `+payRatesInForce+` WHERE tc.id=$1`, courseID).Scan(&monthly, &termCap, &months)
+	if err != nil {
 		return 0, err
 	}
-	if termCap > 0 && lumpsum > termCap {
-		return termCap, nil
+	return graduateSpecialTermAmount(monthly, months, termCap), nil
+}
+
+func graduateSpecialTermAmount(monthly float64, months int, termCap float64) float64 {
+	if monthly <= 0 || months <= 0 {
+		return 0
 	}
-	return lumpsum, nil
+	amount := monthly * float64(months)
+	if termCap > 0 && amount > termCap {
+		amount = termCap
+	}
+	return round2(amount)
 }
 
 // gradLumpAllocations divides a short special-track budget equally between
@@ -214,7 +227,7 @@ func (s *ExportService) computeGradLumpSnapshot(ctx context.Context, courseID uu
 		// whose documents carries a lump — is not refused here.
 		return snap, nil
 	}
-	if snap.Lump, err = gradLumpInForce(ctx, s.pool); err != nil {
+	if snap.Lump, err = gradLumpInForce(ctx, s.pool, courseID); err != nil {
 		return nil, err
 	}
 	snap.lumpRead = true
@@ -240,7 +253,7 @@ func (snap *GradLumpSnapshot) splitFor(ctx context.Context, s *ExportService, ta
 		return copyMonths(m), nil
 	}
 	if !snap.lumpRead {
-		lump, err := gradLumpInForce(ctx, s.pool)
+		lump, err := gradLumpInForce(ctx, s.pool, snap.CourseID)
 		if err != nil {
 			return nil, err
 		}

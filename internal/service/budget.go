@@ -34,6 +34,9 @@ func loadBudgetRates(ctx context.Context, q querier, tcID uuid.UUID) BudgetRates
 	if termMonths > 0 {
 		rates.TermMonths = termMonths
 	}
+	var cap float64
+	_ = q.QueryRow(ctx, `SELECT grad_special_term_cap FROM `+payRatesInForce).Scan(&cap)
+	rates.GraduateSpecialTermAllowance = graduateSpecialTermAmount(rates.GraduateSpecialLumpsum, rates.TermMonths, cap)
 	return rates
 }
 
@@ -100,14 +103,15 @@ type BudgetService struct {
 }
 
 type BudgetRates struct {
-	UGLectureHoursPerCredit float64 `json:"ug_lecture_hours_per_credit"`
-	UGLabHoursPerCredit     float64 `json:"ug_lab_hours_per_credit"`
-	BaselineStudentsLecture int     `json:"baseline_students_lecture"`
-	BaselineStudentsLab     int     `json:"baseline_students_lab"`
-	UGWorkloadRateRegular   float64 `json:"ug_workload_rate_regular"`
-	GraduateRegularLumpsum  float64 `json:"graduate_regular"`
-	GraduateSpecialLumpsum  float64 `json:"graduate_special_lumpsum"`
-	TermMonths              int     `json:"term_months"`
+	UGLectureHoursPerCredit      float64 `json:"ug_lecture_hours_per_credit"`
+	UGLabHoursPerCredit          float64 `json:"ug_lab_hours_per_credit"`
+	BaselineStudentsLecture      int     `json:"baseline_students_lecture"`
+	BaselineStudentsLab          int     `json:"baseline_students_lab"`
+	UGWorkloadRateRegular        float64 `json:"ug_workload_rate_regular"`
+	GraduateRegularLumpsum       float64 `json:"graduate_regular"`
+	GraduateSpecialLumpsum       float64 `json:"graduate_special_lumpsum"`
+	GraduateSpecialTermAllowance float64 `json:"graduate_special_term_allowance"`
+	TermMonths                   int     `json:"term_months"`
 }
 
 type BudgetSnapshot struct {
@@ -266,19 +270,11 @@ func (s *BudgetService) compute(ctx context.Context, tcID uuid.UUID, includeUsed
 	// Used baht — reflects post-2026 payment model (ประกาศ 731/2565 + 1080/2565):
 	//   Undergrad: SUM(hours × per-track hourly rate) from approved work_logs.
 	//   Grad regular: SUM(hours × graduate_regular_hourly) — now hourly (was lump-sum).
-	//   Grad special: flat term amount per assignment/course — graduate_special_lumpsum
-	//                 IS the whole-term figure (4,000฿/TA/course, per the 2026 meeting
-	//                 correction), NOT a monthly rate multiplied by term months. Capped
-	//                 at grad_special_term_cap as a safety ceiling. Counted per assignment,
-	//                 independently per course — a TA on 3 special-track courses gets up
-	//                 to 3 × 4,000, there is no cross-course aggregate cap.
+	//   Grad special: monthly allowance × course term months, bounded by the
+	//   configured term ceiling. The 2569 request forms explicitly label the
+	//   rate as baht/person/month. Issued amounts retain their ledger basis.
 	//
-	// Hourly work is priced by the SAME per-sitting ledger the settlement and
-	// the payout use (claimCostByTASlot over merged approved sittings): a
-	// co-taught sitting counts once, time on both tracks at once counts once
-	// (B2), and the undergrad-special monthly cap applies. Summing raw
-	// work_log hours here double-counted co-taught sections, so the lecturer
-	// card and the executive dashboard disagreed with the settlement.
+	// Hourly work is priced from the same merged-sitting ledger as exports.
 	if !includeUsed {
 		return snap, nil
 	}
@@ -309,9 +305,9 @@ func (s *BudgetService) compute(ctx context.Context, tcID uuid.UUID, includeUsed
 			JOIN sections sec   ON sec.id = a.section_id
 			WHERE r.teaching_course_id = $1 AND a.level IN ('master','phd')
 			  AND sec.track = 'special' AND a.state <> 'dropped'`, tcID).Scan(&holders); err == nil {
-			lump := pr.GraduateSpecialLumpsum
-			if pr.GradSpecialTermCap > 0 && lump > pr.GradSpecialTermCap {
-				lump = pr.GradSpecialTermCap
+			lump, err := gradLumpInForce(ctx, s.pool, tcID)
+			if err != nil {
+				return nil, err
 			}
 			allocations, err := (&ExportService{pool: s.pool}).gradLumpAllocations(ctx, tcID, lump)
 			if err != nil {

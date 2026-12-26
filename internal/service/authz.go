@@ -217,10 +217,9 @@ type assignmentContext struct {
 	// full period and its claim form bills the whole window, while SC362004
 	// declares one hour of a two-hour lecture and bills only that hour.
 	//
-	// Graduate: a flat one hour. That form has no attendance field at all
-	// (help_teach_hrs is a combined lecture+lab ceiling — a budget, and using it
-	// as a duration would bill the lab's hours as attendance), so the length is
-	// the system's to set.
+	// Graduate: help_teach is a shared WEEKLY ceiling. There is no fixed
+	// one-hour attendance duty in the 2569 graduate request form; the actual
+	// class window is used and the shared weekly bucket bounds lecture+lab.
 	AttendanceDutyHrs float64
 }
 
@@ -304,7 +303,7 @@ func loadAssignmentContext(ctx context.Context, pool *pgxpool.Pool, assignmentID
 		// enforcement to sum the two activities before comparing.
 		ac.WeeklyCapLecture = help
 		ac.WeeklyCapLab = help
-		ac.AttendanceDutyHrs = attendanceDutyHours
+		ac.AttendanceDutyHrs = 0
 		ac.WeeklyCapReview = grade
 		ac.WeeklyCapOther = other
 		ac.WeeklyCapPrep = prep
